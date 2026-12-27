@@ -40,6 +40,7 @@
   "scripts": {
     "build": "node bin/build.mjs",
     "prepack": "node bin/build.mjs",
+    "prepublishOnly": "npm test",
     "demo": "node test/serve.mjs 8960",
     "test": "node --test \"test/unit/**/*.test.mjs\"",
     "test:cli": "node --test \"test/cli/**/*.test.mjs\"",
@@ -50,9 +51,12 @@
     "webgpu",
     "threejs",
     "babylonjs",
+    "playcanvas",
     "performance",
     "stutter",
     "jank",
+    "fps",
+    "gpu",
     "shader",
     "game",
     "profiler"

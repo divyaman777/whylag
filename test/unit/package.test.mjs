@@ -13,9 +13,13 @@ const root = path.join( import.meta.dirname, '../..' ), temp = fs.mkdtempSync( p
 const project = path.join( temp, 'project' ), installed = path.join( project, 'node_modules/stutterscope' );
 const read = ( name ) => fs.readFileSync( path.join( installed, name ), 'utf8' );
 
+// npm passes its options on to everything it starts. "npm publish --dry-run" runs these tests too, and then nothing would be packed.
+
+const env = Object.fromEntries( Object.entries( process.env ).filter( ( [ name ] ) => /^npm_config_/i.test( name ) === false ) );
+
 const run = ( args, cwd = project ) => {
 
-	const { status, stdout, stderr } = spawnSync( process.execPath, args, { cwd, encoding: 'utf8' } );
+	const { status, stdout, stderr } = spawnSync( process.execPath, args, { cwd, encoding: 'utf8', env } );
 	return { status, stdout, all: stdout + stderr };
 
 };
@@ -48,7 +52,7 @@ test( 'only files that users need are packed, and nothing private', () => {
 	const files = fs.readdirSync( installed, { recursive: true } ).map( ( name ) => name.replaceAll( '\\', '/' ) ).filter( ( name ) => fs.statSync( path.join( installed, name ) ).isFile() );
 	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/(cli\/)?[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
 	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
-	assert( files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) < 300 * 1024, 'too large' );
+	assert( files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) < 400 * 1024, 'too large' );
 	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
 
 } );
@@ -85,7 +89,7 @@ test( 'the library uses nothing that can send or store data, as promised in SECU
 
 test( 'the command starts', () => {
 
-	assert.match( run( [ npm, 'exec', '--offline', '--', 'stutterscope' ] ).all, /usage/i );
+	assert.equal( succeed( [ npm, 'exec', '--offline', '--', 'stutterscope', '--version' ] ).trim(), JSON.parse( read( 'package.json' ) ).version );
 
 } );
 

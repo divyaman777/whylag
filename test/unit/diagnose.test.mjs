@@ -912,6 +912,137 @@ test( 'every call is timed only now and then, and never during a test of the GPU
 
 } );
 
+test( 'long frames stay in the report, also if every call in them was timed', async () => {
+
+	// Every 5 seconds something is loaded: a frame with a pause, then two long ones. So the timing begins right before these.
+
+	for ( const long of [ 60, 75 ] ) {
+
+		browser = fakeBrowser( { refresh: 1000 / 60, ahead: 2 } );
+		scope = diagnose();
+		browser.cost.pixels = 15 / 400;
+		const { uniform1f } = browser.context;
+		let last = 0, really = 0, timed = 0;
+
+		browser.play( ( i, gl ) => {
+
+			if ( last > 0 && browser.time - last > 50 ) really ++;
+			last = browser.time;
+			const at = i % 300, ms = at === 100 ? 25 : at === 101 || at === 102 ? long : 0;
+			if ( ms > 25 && gl.uniform1f !== uniform1f ) timed ++;
+			browser.busy( 5 );
+			for ( let k = 0; k < 400; k ++ ) { if ( k === 200 && ms > 0 ) browser.busy( ms ); for ( let n = 0; n < 8; n ++ ) gl.uniform1f(); triangle( gl ); }
+
+		} );
+
+		await browser.run( 30000 );
+		const r = scope.report();
+		assert.ok( really >= 10 && timed >= 5, `${ really } long frames, ${ timed } of them timed` );
+		assert.equal( r.slowFrames, really );
+		assert.equal( r.main, 'script' );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'the calls of a game that runs well are never timed', async () => {
+
+	browser = fakeBrowser( { refresh: 1000 / 60, ahead: 2 } );
+	scope = diagnose();
+	browser.cost.pixels = 14 / 400; // the last picture is not finished yet when the next one begins
+	const { uniform1f } = browser.context;
+	let timed = 0;
+	browser.play( ( i, gl ) => { if ( gl.uniform1f !== uniform1f ) timed ++; browser.busy( 4 ); for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) browser.busy( 6 ); gl.uniform1f(); triangle( gl ); } } );
+	await browser.run( 20000 );
+	assert.equal( scope.report().main, null );
+	assert.equal( timed, 0 );
+
+} );
+
+test( 'if functions call each other, no time counts twice when every call is timed', async () => {
+
+	const tools = {
+
+		'the page has put a function of its own on the prototype, which also works': ( G ) => {
+
+			const { uniform1f } = G;
+			G.uniform1f = function () { this.scissor( 0, 0, 1280, 720 ); browser.busy( 0.01 ); return uniform1f.apply( this, arguments ); };
+
+		},
+
+		// It keeps the functions that it finds. Later there is another round of timing on top of it.
+
+		'a tool that is opened while the calls are timed': ( G, isTimed ) => {
+
+			if ( isTimed === undefined ) return false;
+			for ( const name of [ 'uniform1f', 'drawArrays' ] ) { const original = G[ name ]; G[ name ] = function () { return original.apply( this, arguments ); }; }
+
+		}
+
+	};
+
+	for ( const [ name, open ] of Object.entries( tools ) ) for ( const commands of [ 1400, 1401, 1402 ] ) {
+
+		browser = fakeBrowser( { refresh: 6, ahead: 4, left: 2, commands } );
+		browser.cost.pixels = 60 / 400;
+		const G = WebGL2RenderingContext.prototype;
+		let isOpen = open( G ) !== false;
+		scope = diagnose();
+		const { uniform1f } = G;
+
+		browser.play( ( i, gl ) => {
+
+			if ( isOpen === false && G.uniform1f !== uniform1f ) { isOpen = true; open( G, true ); }
+			for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) browser.busy( 20 ); gl.uniform1f(); triangle( gl ); }
+
+		} );
+
+		await browser.run( 6000 );
+		const truth = await record( 12000 ), frames = scope.frames(), all = total( frames, 'script' ) + total( frames, 'gpu' );
+		assert.ok( isOpen );
+		near( total( frames, 'script' ) / all, truth.script / ( truth.script + truth.gpu ), 0.06, `${ name }, room for ${ commands }: script` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'a game that keeps its draw function is not judged by its other calls', async () => {
+
+	for ( const commands of [ 1400, 1401 ] ) { // the browser stops it at the draw call, or at the one before
+
+		start( { refresh: 6, ahead: 4, left: 2, commands } );
+		browser.cost.pixels = 60 / 400;
+		const { drawArrays } = browser.context;
+		browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { gl.uniform1f(); drawArrays.call( gl, 4, 0, 3 ); } } );
+		await browser.run( 3000 );
+		await record( 12000 );
+		assert.equal( scope.report().main, 'gpu', `room for ${ commands }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'in a worker, a timer is no proof that the GPU is still busy', async () => {
+
+	// Nobody has checked there whether the news comes before the timers. The model takes the worst case.
+
+	start( { worker: true, refresh: 6, ahead: 4, eager: true, first: 'timer' } );
+	browser.cost.pixels = 20 / 400;
+	browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) browser.busy( 45 ); triangle( gl ); } } );
+	await browser.run( 3000 );
+	await record( 6000 );
+	const { main, causes } = scope.report();
+	assert.equal( main, 'script' );
+	assert.ok( causes[ 0 ].share > 0.9, String( causes[ 0 ].share ) );
+
+} );
+
 test( 'sees the draw calls of an extension that the game got before the recorder was started', async () => {
 
 	browser = fakeBrowser();

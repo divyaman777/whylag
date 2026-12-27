@@ -32,6 +32,7 @@ const FEW_DRAWS = 100, FEW_VERTICES = 1e5; // Every GPU for games does this in a
 const SKIPPED = 2.5, SKIP = 10; // times the usual, milliseconds. If the page had nothing to do for so long, the browser has skipped at least one picture.
 const STAGES = 2; // of the browser's graphics side
 const ALIKE = 1.25; // Two stops are about as long if one takes at most so many times as long as the other.
+const TIMING = 0.00025, AGREE = 0.1; // milliseconds that it takes to time a call; parts of a pause. See findStops()
 const STREAK = 10, ALWAYS = 0.8, NEVER = 0.1; // frames, and parts of their time. See findStops()
 const WAITING = 0.03; // of a frame. If the page waited for less than this, it did not wait for the GPU.
 const LIMITED = 0.15; // The GPU counts as the limit of a frame if it had nothing to do for less than this part of it.
@@ -103,7 +104,7 @@ export const HINTS = {
 	data: ( n ) => `These frames also sent about ${ count( n ) } MiB each to the GPU, and that can be the reason. testGpu() measures whether pixels, geometry, draw calls or this data matters.`,
 	orders: ( n ) => `These frames had about ${ count( n ) } draw calls. Merge objects that share a material or use instancing first. If that is not enough, record a CPU profile. testGpu() measures whether the GPU limits the game as well.`,
 	objects: ( n ) => `These frames drew about ${ count( n ) } objects, and that can be the reason. testGpu() measures whether pixels, geometry or the number of objects matters.`,
-	afterwards: ( n ) => `Most of it came directly after the frame function. These frames had about ${ count( n ) } draw calls, and the browser has to work them off there. Merge objects that share a material or use instancing first.`,
+	afterwards: ( n ) => `Most of it came directly after the frame function. These frames had about ${ count( n ) } draw calls, and the browser has to work them off there. Merge objects that share a material or use instancing first. testGpu() measures whether the GPU limits the game as well.`,
 	shader: mixed( 'shader' ), building: mixed( 'building' ), pipeline: mixed( 'pipeline' ),
 	blind: () => 'The page was idle, but WebGL 1 does not show whether the GPU was busy. testGpu() finds out.'
 };
@@ -283,7 +284,9 @@ export function findExtras( frames, now, before = 0 ) {
  * same outside the frame function, `f.heldStops` directly after it. From outside they look like work of the page.
  *
  * In some frames every single call was timed, see plan() in diagnose.js. There it is known: what was inside of the calls was waiting, and the rest was
- * work. The other frames with a pause of about the same length are like the nearest one of those. `known`: such frames from before.
+ * work. The other frames with a pause of about the same length are like the nearest one of those. Timing very many calls takes long itself, so the page
+ * waits that much less in one of these frames, or more in the next. That counts only if all of them agree: if other programs keep the computer busy,
+ * they interrupt the page inside of calls too. `known`: such frames from before.
  *
  * If no frame like that was timed, for example because such a pause came only once, there are two other proofs. Both need a page that did not wait
  * anywhere else, because otherwise it had time left for this work.
@@ -299,12 +302,12 @@ export function findExtras( frames, now, before = 0 ) {
  */
 export function findStops( frames, known = [] ) {
 
-	const isTimed = ( f ) => f.timed !== null && f.timed >= f.orders; // some games keep the browser's functions and call them directly
+	const isTimed = ( f ) => f.timed > 0 && f.untimed === 0; // some games keep the browser's functions and call them directly
 	const timed = known.filter( isTimed ), proven = [], tight = new Set(), row = { dt: 0, busy: 0, behind: 0, free: 0 };
 	let before = 0; // older pictures that were open after the last frame function
 
 	const freeOf = ( f ) => f.waited + f.idle + f.readWait + f.uploadWait;
-	const isAlike = ( a, b ) => a <= ALIKE * b && b <= ALIKE * a;
+	const isAlike = ( a, b, more = 0 ) => ( a <= ALIKE * b && b <= ALIKE * a ) || Math.abs( a - b ) <= more;
 
 	const count = ( f, sign ) => {
 
@@ -340,12 +343,15 @@ export function findStops( frames, known = [] ) {
 
 	// Which part of its pauses a frame spent waiting
 
+	const partIn = ( f ) => Math.min( 1, ( f.stopped + f.strayStopped ) / ( f.pauses + f.strayPauses ) );
+	const parts = timed.map( partIn ), agree = Math.max( ...parts ) - Math.min( ...parts ) < AGREE;
+
 	const partOf = ( f ) => {
 
 		if ( f.pause === 0 ) return 0;
 		let best = null;
-		for ( const x of timed ) if ( isAlike( x.pause, f.pause ) && ( best === null || Math.abs( x.t - f.t ) < Math.abs( best.t - f.t ) ) ) best = x;
-		return best === null ? Number( isProven( f.pause ) ) : Math.min( 1, ( best.stopped + best.strayStopped ) / ( best.pauses + best.strayPauses ) );
+		for ( const x of timed ) if ( isAlike( x.pause, f.pause, agree ? TIMING * x.timed : 0 ) && ( best === null || Math.abs( x.t - f.t ) < Math.abs( best.t - f.t ) ) ) best = x;
+		return best === null ? Number( isProven( f.pause ) ) : partIn( best );
 
 	};
 

@@ -525,6 +525,16 @@ test( 'judge: numbers that are not perfect', () => {
 
 } );
 
+test( 'judge: effects that change by themselves go on without a new picture', () => {
+
+	// Measured with 8 blurred layers in Chrome. Without them, the page was as fast as the screen, although all its other work was still done.
+
+	const r = judge( { draws: 1, vertices: 3, bytes: 0, frameMs: 47.6, withoutEffectsMs: 17.4, withoutPixelsMs: 56.6, oneTriangleMs: 58, withoutDrawsMs: 70.5, withoutPictureMs: 52.1, gpuMs: [ 44, 53.2, 59.8, 70.5 ], withoutGpuMs: 7.4, pageMs: 0.9, limited: true, low: 20, effects: '8 × p (backdrop-filter)' } );
+	assert.equal( r.main, 'effects' );
+	assert.ok( r.shares.other < 0.4, String( r.shares.other ) );
+
+} );
+
 test( 'judge: says what the test could not leave out', () => {
 
 	// Geometry inside render bundles or indirect draws

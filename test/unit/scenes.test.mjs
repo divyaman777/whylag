@@ -424,9 +424,21 @@ test( 'a pause between draw calls was the browser only if one of about the same 
 	assert.deepEqual( stops( [ 30, 30 ], [ 30, null ], [ 30, null ], [ 30, 0 ] ), [ 30, 30, 0, 0 ] ); // the nearest one counts
 	assert.deepEqual( stops( [ 0, 25 ], [ 30, null ] ), [ 25, 0 ] ); // before the first draw call
 	assert.deepEqual( stops( [ 30, null ], [ 45, null ] ), [ 0, 0 ] ); // nothing is proven
-	assert.deepEqual( stops( [ 30, 30, { timed: 8 } ], [ 30, null ] ), [ 0, 0 ] ); // the game calls the browser's own functions, so not all were timed
+	assert.deepEqual( stops( [ 30, 30, { untimed: 1 } ], [ 30, null ] ), [ 0, 0 ] ); // the game has kept a draw function, so not all were timed
+
+	// Timing very many calls takes long itself: 26 ms for 120,000 were measured. So the page waits less in one of these frames, and more in the next.
+
+	const many = { timed: 120000 };
+	assert.deepEqual( stops( [ 29, 29, many ], [ 64, 64, many ], [ 42, null ], [ 100, null ] ), [ 29, 64, 42, 0 ] );
+	assert.deepEqual( stops( [ 29, 29, many ], [ 31, 31, many ], [ 42, null ] ), [ 29, 31, 42 ] ); // all of them can be on one side
+	assert.deepEqual( stops( [ 29, 0, many ], [ 42, null, { older: 2 } ] ), [ 0, 0 ] ); // it was work
+	assert.deepEqual( stops( [ 29, 29, many ], [ 64, 32, many ], [ 42, null ] ), [ 29, 32, 0 ] ); // they do not agree
+	assert.deepEqual( stops( [ 29, 29, { timed: 5000 } ], [ 42, null ] ), [ 29, 0 ] ); // timing some thousand calls changes nothing, so this is another kind of pause
+
+	// Frames from before the time that the report is about
+
 	const [ early, late ] = make( [ 30, 30 ], [ 32, null ] );
-	findStops( [ late ], [ early ] ); // from before the time that the report is about
+	findStops( [ late ], [ early ] );
 	assert.equal( late.stops, 32 );
 
 	// Outside the frame function

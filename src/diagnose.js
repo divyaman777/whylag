@@ -107,6 +107,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	const plans = [], asking = []; // when the last beats should have come; pieces of work for which the answer is on its way, see askNow()
 	let calls = 0, lastDraw = 0, inside = 0, insideThen = 0, shortest = Infinity, crowd = 0, isDrawing = false; // see drew()
 	let timing = 0, caught = 0, patience = ROUND, roundStart = 0, nextRound = 0; // see plan()
+	let depth = 0, nested = 0; // see closely()
 	const closer = createPatches();
 	let copyStart = 0, copyFrom = 0, copyUntil = 0; // see copyAgain(): when the graphics process began to copy, until when this is counted already, when it will be ready
 
@@ -124,8 +125,9 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//   Waiting       waited: the page had nothing to do, the GPU had. idle: both had nothing to do. readWait, uploadWait, pauses, strayPauses,
 	//                 stood: time in which the browser may have kept the page waiting for the GPU inside questions, inside uploads, between draw
 	//                 calls, the same outside the frame function, and directly after the frame function. Safari always does the last one in WebGPU,
-	//                 for the others see held. pause: the longest of the pauses. stopped: the longest time inside a single draw call or upload.
-	//                 stops, strayStops, heldStops: which part of pauses, strayPauses and held was such a wait, see findStops().
+	//                 for the others see held. pause: the longest of the pauses. stops, strayStops, heldStops: which part of pauses, strayPauses and
+	//                 held was such a wait, see findStops(). timed: if every call was timed in this frame, how many (or else null), untimed: how many
+	//                 draw calls could not be. stopped, strayStopped: how long the page was inside of those that took long.
 	//   The GPU       busy: how long it was at work for certain, see working(). behind: it still had older work after the frame function. older: how
 	//                 many older frames, only in Chrome. marked: the browser will tell when it has finished this frame, which was ordered at `sent`.
 	//                 end: when it had. lag: how long that took. exact: the page was idle then, so the time is right. finished: how many frames
@@ -139,7 +141,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//   This tool     hidden: not to be counted. test: from testGpu(). old: from before the last reset(). building, sending, stalled, blocked,
 	//                 drawing, mixed, single: see findExtras().
 
-	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, timed: timing > 0 ? 0 : null, stopped: 0, strayStopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
+	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, timed: timing > 0 ? 0 : null, untimed: 0, stopped: 0, strayStopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
 		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false } );
 
 	// Pipelines that are being built while the page goes on. Firefox and Safari build them one after the other with drawing, so one is enough to
@@ -357,7 +359,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( target !== undefined ) work( target );
 		if ( frame.drew === false ) { frame.drew = true; frame.drewAt = now(); }
 		frame.draws += draws;
-		if ( draws > 0 ) frame.orders ++;
+		if ( draws > 0 ) { frame.orders ++; if ( timing > 0 && depth === 0 ) frame.untimed ++; }
 		frame.vertices += vertices || 0;
 
 		if ( inCallback === false ) {
@@ -386,19 +388,31 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
+	// These can call each other: other tools put functions of their own in between, and somebody may have kept one from an earlier round. So each one
+	// counts without the others inside of it (`nested`).
+
 	const closely = ( original ) => function () {
 
 		if ( timing === 0 || inner ) return original.apply( this, arguments ); // the game may have kept this function
-		const start = now(), then = inside, result = original.apply( this, arguments ), ms = now() - start - inside + then;
-		frame.timed ++;
-		if ( ms > STOP ) frame[ inCallback ? 'stopped' : 'strayStopped' ] += ms;
-		return result;
+		const others = nested, then = inside, start = now();
+		nested = 0;
+		depth ++;
+
+		try { return original.apply( this, arguments ); } finally {
+
+			const ms = now() - start - inside + then, own = ms - nested;
+			nested = others + ms;
+			depth --;
+			frame.timed ++;
+			if ( own > STOP ) frame[ inCallback ? 'stopped' : 'strayStopped' ] += own;
+
+		}
 
 	};
 
 	const plan = ( t ) => { // between two frames
 
-		const isPause = frame.pause > 0;
+		const isPause = frame.pause > 0, isLong = t - last > low; // a game that runs well needs no explanation
 
 		if ( timing > 0 ) {
 
@@ -412,7 +426,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 			closer.restore();
 			nextRound = t + Math.max( REST, ( t - roundStart ) / EFFORT );
 
-		} else if ( isPause && t >= nextRound && endTest === null ) {
+		} else if ( isPause && isLong && t >= nextRound && endTest === null ) {
 
 			timing = patience;
 			caught = 0;
@@ -466,6 +480,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const contextOfExtension = new WeakMap(), extensions = new Set(), known3d = new WeakSet(); // extensions: the prototypes. known3d: contexts whose extensions are known
 	const contextOf = ( x ) => x?.isContextLost === undefined ? contextOfExtension.get( x ) : x;
+	const drawingWith = ( gl ) => { if ( gl !== context && gl?.isContextLost !== undefined ) context = gl; return gl; }; // a call without its context fails in the browser as well
 
 	const watchExtension = ( gl, extension ) => {
 
@@ -527,9 +542,9 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		} );
 
 		for ( const name of GL_UPLOADS ) upload( G, name, copyTimes.gl );
-		for ( const name of GL_FILLS ) replace( G, name, ( original ) => function () { drew( context = this, 0, 0 ); return original.apply( this, arguments ); } );
+		for ( const name of GL_FILLS ) replace( G, name, ( original ) => function () { drew( drawingWith( this ), 0, 0 ); return original.apply( this, arguments ); } );
 		for ( const name of GL_COPIES ) replace( G, name, ( original ) => function () { work( this ); return original.apply( this, arguments ); } );
-		watchDraws( G, ( gl ) => context = gl );
+		watchDraws( G, drawingWith );
 
 		replace( G, 'getExtension', ( original ) => function () { const extension = original.apply( this, arguments ); watchExtension( this, extension ); return extension; } );
 
@@ -849,7 +864,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//
 	// If Chrome stops the page inside of a call, only timers run before the next frame function, and every message comes one frame late. But there,
 	// the news about a fence waits in the queue of the timers, behind the last question. So the timer from before the work, which comes after it, has
-	// fresh news already, though not about what was ordered meanwhile.
+	// fresh news already, though not about what was ordered meanwhile. Nobody has checked this order in workers, so it counts only in pages.
 
 	const decide = ( f, until ) => {
 
@@ -919,7 +934,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( itsRound === round ) due --;
 		if ( which === 0 ) return;
 		const work = asking.find( ( x ) => x.itsRound === itsRound ), webgpu = waiting.length > 0 && waiting[ 0 ].sync === null;
-		if ( which === 5 ) { if ( kind === 'chrome' && webgpu === false && work !== undefined && waiting[ 0 ]?.frame.t < work.frame.t ) decide( work.frame, work.end ); return; }
+		if ( which === 5 ) { if ( kind === 'chrome' && page && webgpu === false && work !== undefined && waiting[ 0 ]?.frame.t < work.frame.t ) decide( work.frame, work.end ); return; }
 		if ( which === 2 ) post( 3, itsRound );
 		if ( which === 3 ) asking.splice( asking.indexOf( work ), 1 ); else if ( -- work.left > 0 || webgpu ) return;
 		if ( webgpu && sleepy ) { if ( itsRound === round ) beats = 2; return; }
@@ -1074,7 +1089,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 			gpuName = [ device.adapterInfo.vendor, device.adapterInfo.architecture, device.adapterInfo.description ].filter( Boolean ).join( ' ' );
 
-		} else if ( context?.isContextLost?.() === false ) { // it may be something else after a wrong call of the game
+		} else if ( context?.isContextLost() === false ) {
 
 			inner = true;
 			gpuName = String( context.getParameter( context.RENDERER ) );
@@ -1107,9 +1122,10 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	const clock = () => running ? now() : stopped;
 	const lastMarked = ( list, to ) => { for ( let i = to - 1; i >= 0; i -- ) if ( list[ i ].marked ) return list[ i ]; };
 
-	// If every call is timed, the frame takes longer. That is not the game's fault, so these frames are left out, unless they are long anyway.
+	// If every call is timed, the frame takes longer. That is not the game's fault, so these frames are left out, unless this is only a small part of
+	// them, or they would have been slow all the same: the timing often begins in the middle of a stutter.
 
-	const isDistorted = ( f ) => f.timed !== null && SWITCH + f.timed * TIMED > 0.1 * f.dt;
+	const isDistorted = ( f ) => { const more = SWITCH + f.timed * TIMED; return f.timed !== null && more > 0.1 * f.dt && f.dt - more <= slow; };
 
 	/** `seconds`: only the last part of the recording. `wanted`: its frames, `all`: some before them as well. */
 	const recorded = ( seconds = Infinity ) => {

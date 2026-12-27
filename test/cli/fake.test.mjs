@@ -43,7 +43,7 @@ test( 'a page that crashes and a window that closes still give the answer up to 
 
 test( 'the GPU is tested where that helps', { skip }, () => {
 
-	const test = { text: 'GPU test: 5 ms.', main: 'other' }, args = [ '--seconds', '1' ];
+	const test = { text: 'GPU test: 5 ms.', main: null, unclear: true }, args = [ '--seconds', '1' ];
 	const play = ( report, more, json = [] ) => run( JSON.stringify( { report, test, ...more } ), { args: [ ...args, ...json ] } );
 
 	for ( const x of [ play( { main: 'gpu' } ), play( { main: 'script', drawCalls: 3000 } ), play( { main: 'idle' }, { text: 'the answer: testGpu() finds out.' } ) ] ) {

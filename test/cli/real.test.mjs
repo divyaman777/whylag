@@ -264,7 +264,14 @@ for ( const name of names ) {
 
 		const tests = ( x, address ) => { plays( x, address ); assert.match( x.err, /Testing the GPU/ ); };
 
-		await t.test( 'the answer', async () => { const x = await record( '/gpu' ); tests( x, /\/gpu$/ ); assert.match( x.pages[ 0 ].gpuTest?.text ?? '', /^GPU test: / ); } );
+		await t.test( 'the answer', async () => {
+
+			const x = await record( '/gpu' );
+			tests( x, /\/gpu$/ );
+			assert.match( x.pages[ 0 ].gpuTest?.text ?? '', /^GPU test: / );
+			assert.equal( typeof x.pages[ 0 ].gpuTest.unclear, 'boolean' );
+
+		} );
 		await t.test( 'the test fails', async () => {
 
 			const x = await record( '/gpu-fails' );

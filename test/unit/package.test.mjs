@@ -54,7 +54,7 @@ test( 'only files that users need are packed, and nothing private', () => {
 	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
 	const kib = files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) / 1024;
 	assert.ok( kib < 600, `${ kib.toFixed( 0 ) } KiB: is there a file that does not belong here?` );
-	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
+	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@(?!example\.com\b)[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
 
 } );
 

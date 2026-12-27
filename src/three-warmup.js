@@ -38,15 +38,19 @@
 const COMPLETION_STATUS_KHR = 0x91B1;
 const NOT_READY = {}; // thrown to leave out a draw, see collectPrograms()
 
-/** Continues after the browser had the chance to draw a frame. The timer covers hidden pages, where no frames are drawn. */
+const isHidden = () => globalThis.document !== undefined && document.hidden;
+
+/**
+ * Continues after the browser has drawn a frame. That takes long while it is busy with shaders, and more work would only make it longer.
+ * Browsers draw no frames of hidden pages, and perhaps of others that nobody sees, so after a while it goes on without one.
+ */
 const nextFrame = () => new Promise( ( resolve ) => {
 
-	const timer = setTimeout( resolve, 250 );
-	requestAnimationFrame( () => { clearTimeout( timer ); setTimeout( resolve, 0 ); } );
+	let checks = 0;
+	const go = () => { clearInterval( timer ); setTimeout( resolve, 0 ); }, timer = setInterval( () => { if ( isHidden() || ++ checks === 20 ) go(); }, 250 );
+	requestAnimationFrame( go );
 
 } );
-
-const isHidden = () => globalThis.document !== undefined && document.hidden;
 
 /** How much has been drawn in this frame. The number of draw calls would also count those without any content. */
 const amount = ( { info: { render } } ) => render.triangles + render.lines + render.points;
@@ -480,7 +484,7 @@ const turns = new WeakMap(); // renderer -> promise for the end of its last warm
  * @param {Function} options.frame - Draws one frame the way the game does, before it returns.
  * @param {Array<Object3D>} [options.extra] - Objects that are added to the first scene later. Their lights are ignored.
  * @param {Function} [options.onProgress] - Called with a number from 0 to 1.
- * @param {number} [options.timeLimit=40000] - Milliseconds. After this the helper stops and tells what is missing.
+ * @param {number} [options.timeLimit=40000] - Milliseconds. After this the helper stops and tells what is missing. Time in which the page is hidden does not count.
  * @param {number} [options.slice=50] - Milliseconds of page time per step the helper aims for.
  * @param {number} [options.inFlight=8] - Shaders the browser gets at the same time.
  * @param {number} [options.pixelRatio=0.05] - Used while warming up, so that the GPU has little to draw. Shaders do not depend on it.
@@ -510,8 +514,20 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 	else gl.canvas.addEventListener( 'webglcontextlost', onLost );
 
 	const isLost = () => lost || ( gl !== null && gl.isContextLost() );
-	const start = performance.now(), late = () => performance.now() - start > timeLimit || isLost();
-	const scenes = [ scene ].flat();
+	const start = performance.now(), scenes = [ scene ].flat();
+	let waited = 0, last = start, unseen = isHidden();
+
+	// Nobody waits in front of a hidden page, and browsers slow it down, so that time does not count.
+
+	const late = () => {
+
+		const now = performance.now(), hidden = isHidden();
+		if ( hidden === false && unseen === false ) waited += now - last;
+		[ last, unseen ] = [ now, hidden ];
+		return waited > timeLimit || isLost();
+
+	};
+
 
 	const variants = new Map(); // key -> { key, object, tries }, everything that is not finished
 	const waiting = []; // those that were not drawn yet

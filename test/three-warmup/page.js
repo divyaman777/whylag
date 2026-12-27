@@ -354,7 +354,8 @@ test( 'the example', async () => {
 
 	const name = { r128: 'three-r128', webgl: 'three-webgl' }[ kind ] || 'three-webgpu', element = document.createElement( 'iframe' );
 	const html = await ( await fetch( `../../examples/${ name }.html` ) ).text();
-	element.srcdoc = html.replaceAll( /https:\/\/cdn.jsdelivr.net\/npm\/three@[\d.]+\//g, root ).replace( /https:\/\/cdnjs.cloudflare.com\/.*\/r128\//, `${ root }build/` ).replace( '<head>', '' ).replace( '<meta', '<base href="/examples/"><meta' );
+	element.srcdoc = html.replaceAll( /https:\/\/cdn.jsdelivr.net\/npm\/three@[\d.]+\//g, root ).replace( /https:\/\/cdnjs.cloudflare.com\/.*\/r128\//, `${ root }build/` ).replace( '<head>', '' ).replace( '<meta', '<base href="/examples/"><meta' )
+		.replace( 'warmUp( {', 'warmUp( { timeLimit: 1e9,' );
 	document.body.append( element );
 
 	// It turns the camera once in about six seconds.
@@ -501,17 +502,38 @@ test( 'a shader with an error', async () => {
 
 test( 'a hidden page', async () => {
 
-	// The browser draws no frames then. It calls the functions that wait for one later, when the page is visible again.
+	// The browser draws no frames then. It calls the functions that wait for one later, when the page is visible again. Nobody waits for
+	// the game meanwhile, so the time limit must not run. To show that without a long test, the clock is much too fast while it is hidden.
 
-	const { requestAnimationFrame: usual } = globalThis, waiting = [], game = await start( { passes: true } );
-	let visible = false;
+	const { requestAnimationFrame: usual } = globalThis, now = performance.now.bind( performance ), waiting = [], game = await start( { passes: true } );
+	let visible = false, extra = 0;
 	Object.defineProperty( document, 'hidden', { value: true, configurable: true } );
+	performance.now = () => now() + ( visible ? extra : extra += 1e10 );
 	globalThis.requestAnimationFrame = ( callback ) => waiting.push( callback );
 	setTimeout( () => { visible = true; delete document.hidden; globalThis.requestAnimationFrame = usual; waiting.forEach( ( callback ) => usual( callback ) ); }, 1500 );
-	done( await warm( game ) );
+
+	try {
+
+		done( await warm( game, { timeLimit: 1e9 } ) );
+
+	} finally { delete performance.now; }
+
 	if ( classic === false ) same( visible, true, 'waited for the page' ); // WebGPURenderer draws a pass() only once per frame of the browser
 	while ( visible === false ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
 	nothing( ( await playAll( game ) ).count, 'while playing' );
+	game.end();
+
+} );
+
+test( 'no step before the browser has drawn the last one', async () => {
+
+	// A browser that is busy with shaders draws no frame for a while. More work for it would only make that longer.
+
+	const { requestAnimationFrame: usual } = globalThis, game = await start();
+	let calls = 0, most = 0;
+	globalThis.requestAnimationFrame = ( callback ) => setTimeout( () => usual( ( time ) => { most = Math.max( most, calls ); calls = 0; callback( time ); } ), 400 );
+	try { done( await warm( { ...game, frame() { calls ++; game.frame(); } } ) ); } finally { globalThis.requestAnimationFrame = usual; }
+	same( most, 1, 'steps per frame' );
 	game.end();
 
 } );

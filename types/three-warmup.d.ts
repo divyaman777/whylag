@@ -29,7 +29,7 @@ export interface WarmUpOptions<T> {
 	extra?: readonly T[] | undefined;
 	/** Called after every step. `done` goes from 0 to 1. */
 	onProgress?: ( ( done: number ) => void ) | undefined;
-	/** The helper stops after this many milliseconds and tells what is missing. Default: 40000 */
+	/** The helper stops after this many milliseconds and tells what is missing. Time in which the page is hidden does not count. Default: 40000 */
 	timeLimit?: number | undefined;
 	/** How many milliseconds one step should take. The loading screen stands still that long. Default: 50 */
 	slice?: number | undefined;

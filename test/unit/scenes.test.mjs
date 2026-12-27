@@ -447,6 +447,11 @@ test( 'a pause between draw calls was the browser only if one of about the same 
 	assert.deepEqual( open( [ 0, 4 ], [ 80, 2 ] ), [ 0, 0 ] ); // the GPU has worked off some meanwhile: slow JavaScript
 	for ( const name of [ 'waited', 'idle', 'readWait', 'uploadWait' ] ) assert.deepEqual( stops( [ 30, null, { older: 2, [ name ]: 9 } ], [ 60, null, { older: 2, [ name ]: 11 } ] ), [ 30, 0 ], name ); // a page that had time left needed none of it for this
 
+	// It is compared with all that are proven, in whatever order they came.
+
+	const proven = [ 40, 10, 80, 20 ].map( ( pause ) => [ pause, 2 ] );
+	assert.deepEqual( [ 5, 9, 14, 22, 28, 45, 57, 70, 99 ].map( ( pause ) => open( ...proven, [ pause, 1 ] ).at( - 1 ) ), [ 0, 9, 0, 22, 0, 45, 0, 70, 99 ] );
+
 	// The page and the GPU both seem to have been busy all the time, over ten frames. Then the page was held back. Not if one of them had time left.
 
 	const together = ( change = () => ( {} ), count = 10 ) => { const frames = Array.from( { length: count }, ( _, i ) => frame( { dt: 100, callback: 60, pause: 30, pauses: 35, strayPauses: 5, held: 35, older: 1, busy: 100, behind: true, waited: 5, ...change( i ) } ) ); findStops( frames ); return [ 'stops', 'strayStops', 'heldStops' ].map( ( name ) => frames.at( - 1 )[ name ] ); };

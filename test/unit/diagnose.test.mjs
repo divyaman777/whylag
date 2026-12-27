@@ -423,6 +423,46 @@ test( 'a freeze is reported with its real length, also while it lasts', async ()
 
 } );
 
+// What the last seconds do not show themselves is known from before: that the GPU still had older pictures to draw, and which pauses were the browser.
+
+test( 'the last second is explained just as in the whole recording', async () => {
+
+	for ( const [ name, options, cost, work ] of [
+		[ 'new shaders beside a slow GPU', { refresh: 6, ahead: 2 }, { pixels: 20, build: 80 }, ( i, gl ) => { triangle( gl ); if ( i % 40 === 20 ) gl.linkProgram( gl.createProgram() ); } ],
+		[ 'a page that is stopped in every twelfth frame', { refresh: 1000 / 60, ahead: 3, commands: 1500 }, { pixels: 0.04 }, ( i, gl ) => { for ( let k = 0, number = i % 12 < 3 ? 2000 : 100; k < number; k ++ ) triangle( gl ); } ]
+	] ) {
+
+		start( options );
+		Object.assign( browser.cost, cost );
+		browser.play( work );
+		await browser.run( 8000 );
+
+		for ( let round = 0; round < 10; round ++ ) {
+
+			await browser.run( 900 );
+			const last = scope.frames( 1 ), same = scope.frames().slice( - last.length );
+			for ( const part of Object.keys( last[ 0 ].parts ) ) near( total( last, part ), total( same, part ), 1, `${ name }, ${ part }` );
+
+		}
+
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'a freeze that ends in the last second belongs to it as a whole', async () => {
+
+	start( { refresh: 10 } );
+	browser.play( ( i ) => browser.busy( i === 200 ? 2000 : 1 ) );
+	await browser.run( 4200 );
+	const { main, longestFrameMs } = scope.report( 1 );
+	assert.equal( main, 'script' );
+	near( longestFrameMs, 2000, 10, 'the freeze' );
+
+} );
+
 test( 'time in a hidden tab is no stutter', async () => {
 
 	start();
@@ -709,6 +749,31 @@ for ( const like of [ 'chrome', 'safari' ] ) for ( const cheap of [ 0, 5 ] ) tes
 
 } );
 
+// The recorder has to be prepared for the next question, also if it comes only a few frames later.
+
+test( 'the same if only every third frame asks', async () => {
+
+	start( { refresh: 6, ahead: 2, lead: 40, eager: true } );
+
+	browser.play( ( i, gl ) => {
+
+		browser.cost.pixels = 40;
+		triangle( gl );
+		browser.busy( 25 );
+		browser.cost.pixels = 0.01;
+		for ( let k = 0; k < 40; k ++ ) triangle( gl );
+		if ( i % 3 === 0 ) gl.getParameter( 0x0C11 );
+
+	} );
+
+	await browser.run( 1000 );
+	await record( 4000 );
+	near( scope.report().fps, 25, 0.5, 'frames per second' );
+	assert.ok( shareOf( 'gpu' ) > 0.5, scope.text() );
+	near( shareOf( 'script' ), 0, 0.1, 'JavaScript' );
+
+} );
+
 test( 'fences are thrown away, and there is a second one per frame only while questions wait', async () => {
 
 	start( { refresh: 6, ahead: 2, lead: 40 } );
@@ -754,6 +819,24 @@ test( 'a page that is always stopped at the same call waits for the GPU, also if
 	await record( 4000 );
 	assert.equal( scope.report().main, 'gpu', scope.text() );
 	assert.ok( shareOf( 'gpu' ) > 0.9 );
+
+} );
+
+// Such a game cannot be timed: the recorder counts these calls, but it is not asked again when they are made.
+
+test( 'a game that calls the functions it has kept is stopped as well, also after a quick menu', async () => {
+
+	start( { refresh: 6, ahead: 2, commands: 700, left: 1 } );
+	const { drawArrays, uniform1f, work } = browser.context;
+	browser.context.work = work; // the inner part of the simulated draw calls. It must not be timed in place of them
+	let level = false;
+	browser.play( ( i, gl ) => { for ( let k = 0; k < ( level ? 400 : 1 ); k ++ ) { uniform1f.call( gl ); drawArrays.call( gl, 4, 0, 3 ); } } );
+	await browser.run( 5000 );
+	level = true;
+	browser.cost.pixels = 60 / 400;
+	await browser.run( 5000 );
+	assert.equal( scope.report().main, 'gpu', scope.text() );
+	assert.ok( shareOf( 'gpu' ) > 0.9, scope.text() );
 
 } );
 
@@ -909,6 +992,196 @@ test( 'every call is timed only now and then, and never during a test of the GPU
 		browser.close();
 
 	}
+
+} );
+
+// Plays a game and counts the frames in which every call is timed, and how often the recorder looks at the clock.
+
+const count = async ( ms, options, cost, work ) => {
+
+	start( options );
+	Object.assign( browser.cost, cost );
+	const { uniform1f } = browser.context, { performance } = globalThis, { now } = performance, r = { frames: 0, timed: 0, looks: 0 };
+	performance.now = () => { r.looks ++; return now(); };
+	browser.play( ( i, gl ) => { r.frames ++; if ( gl.uniform1f !== uniform1f ) r.timed ++; work( i, gl ); } );
+	await browser.run( ms );
+	return r;
+
+};
+
+const draws = ( number, script = 0 ) => ( i, gl ) => { for ( let k = 0; k < number; k ++ ) { if ( k === number / 2 ) browser.busy( script ); triangle( gl ); } };
+
+test( 'no call is timed if the browser cannot have stopped the page', async () => {
+
+	const other = () => { browser.busy( 15 ); setTimeout( step, 1 ); }, step = () => { draws( 400 )( 0, browser.context ); setTimeout( other, 1 ); }; // a timer that draws, and between two of them another one that works
+
+	for ( const [ name, options, pixels, work ] of [
+		[ 'many draw calls without a pause', { refresh: 10 }, 0.0001, draws( 4000 ) ],
+		[ 'a pause, but the GPU has finished everything before', { refresh: 50 }, 0.001, draws( 400, 20 ) ],
+		[ 'a pause, but only few draw calls wait for the GPU', { refresh: 10, ahead: 3 }, 0.6, draws( 60, 20 ) ],
+		[ 'the page works between two timers that draw', { refresh: 10, ahead: 2 }, 20 / 400, ( i ) => { if ( i === 0 ) step(); } ]
+	] ) {
+
+		const { frames, timed, looks } = await count( 10000, options, { pixels }, work );
+		assert.ok( frames > 50 && timed === 0, `${ name }: ${ timed } of ${ frames } frames` );
+		if ( name === 'many draw calls without a pause' ) assert.ok( looks < 400 * frames, `${ looks / frames } looks at the clock for 4000 draw calls` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'timing the calls takes a twentieth of the time at most, also in a very slow game, and if a pause comes only now and then', async () => {
+
+	for ( const [ ms, options, pixels, work ] of [ [ 60000, { refresh: 10 }, 0.001, draws( 400, 250 ) ], [ 20000, { refresh: 10, ahead: 2 }, 0.03, ( i, gl ) => draws( 400, i % 300 === 5 ? 50 : 0 )( i, gl ) ] ] ) {
+
+		const { frames, timed } = await count( ms, options, { pixels }, work );
+		assert.ok( timed > 5 && timed / frames < 0.06, `${ timed } of ${ frames } frames` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'frames in which every call was timed are left out, because they take longer than the others, but not if they are long anyway', async () => {
+
+	for ( const [ number, script, areLeftOut ] of [ [ 400, 25, true ], [ 400, 90, false ], [ 6000, 90, true ] ] ) {
+
+		const { frames, timed } = await count( 7000, { refresh: 5 }, { pixels: 0.4 / number }, draws( number, script ) );
+		assert.ok( timed > 3 );
+		near( frames - scope.frames().length, areLeftOut ? timed : 0, 1, `${ number } draw calls and ${ script } ms: frames that are missing` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'while every call is timed, the page sees the same functions as ever, and stop() gives all of them back', async () => {
+
+	browser = fakeBrowser( { refresh: 6 } );
+	const P = WebGL2RenderingContext.prototype, native = Object.getOwnPropertyDescriptors( P );
+	scope = diagnose();
+	browser.cost.pixels = 0.001;
+	browser.play( draws( 400, 50 ) );
+	for ( let i = 0; i < 100 && P.uniform1f === native.uniform1f.value; i ++ ) await browser.run( 10 );
+	assert.notEqual( P.uniform1f, native.uniform1f.value ); // the recorder replaces this one only now
+	assert.equal( P.constructor, native.constructor.value );
+	for ( const [ name, { value } ] of Object.entries( native ) ) if ( typeof value === 'function' ) assert.deepEqual( [ P[ name ].name, P[ name ].length ], [ value.name, value.length ], name );
+	scope.stop();
+	for ( const [ name, { value } ] of Object.entries( native ) ) assert.equal( P[ name ], value, name );
+
+} );
+
+test( 'a function that the game has kept from the time when every call was timed is not timed for ever', async () => {
+
+	let draw = null, native = null;
+	const r = await count( 2000, { refresh: 6 }, { pixels: 0.001 }, ( i, gl ) => {
+
+		native ??= gl.uniform1f;
+		if ( gl.uniform1f !== native ) draw ??= gl.drawArrays;
+		for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) browser.busy( 50 ); ( draw ?? gl.drawArrays ).call( gl, 4, 0, 3 ); }
+
+	} ), { frames, timed, looks } = r;
+	assert.notEqual( draw, null );
+	await browser.run( 1000 );
+	assert.equal( r.timed, timed );
+	assert.ok( r.looks - looks < 200 * ( r.frames - frames ), `${ ( r.looks - looks ) / ( r.frames - frames ) } looks at the clock for 400 draw calls` );
+
+} );
+
+// Three pictures with many draw calls, then nine with few. The browser stops the page only in the third one. So there is never a stop in two frames in a
+// row, and only one older picture is open then. That the time was spent inside of a call is the only proof. Later, JavaScript takes as long there.
+
+for ( const extension of [ false, true ] ) test( `a stop in every twelfth frame is the GPU, and JavaScript that takes as long later is not${ extension ? ', with calls of an extension' : '' }`, async () => {
+
+	start( { refresh: 1000 / 60, ahead: 3, commands: 750 } );
+	browser.context.work = browser.context.work; // eslint-disable-line no-self-assign -- the inner part of the simulated draw calls. It must not be timed in place of them
+	const one = new Int32Array( [ 3 ] ), begin = browser.time;
+	let script = 0;
+
+	browser.play( ( i, gl ) => {
+
+		const several = gl.getExtension( 'WEBGL_multi_draw' ), draw = extension ? () => several.multiDrawElementsWEBGL( 4, one, 0, 0, one, 0, 1 ) : () => triangle( gl );
+		for ( let k = 0, number = i % 12 < 3 ? 1000 : 50; k < number; k ++ ) { if ( k === 600 && i % 12 === 2 ) browser.busy( script ); draw(); }
+
+	} );
+
+	browser.cost.pixels = 0.08;
+	await browser.run( 20000 );
+	script = 47;
+	browser.cost.pixels = 0.02;
+	await browser.run( 20000 );
+	const all = scope.frames(), first = all.filter( ( f ) => f.start < begin + 10000 ), last = all.filter( ( f ) => f.start > browser.time - 10000 );
+	near( total( first, 'script' ) / first.length, 0, 0.3, 'JavaScript, first' );
+	near( total( last, 'script' ) / last.length, 47 / 12, 0.3, 'JavaScript, later' );
+
+} );
+
+// In WebGPU, the recorder looks at the clock only when the game submits something, so this one submits many small parts.
+
+test( 'WebGPU: two stops inside of calls are the GPU, and JavaScript that takes as long is not', async () => {
+
+	for ( const [ isInside, cause ] of [ [ true, 'gpu' ], [ false, 'script' ] ] ) {
+
+		browser = fakeBrowser( { refresh: 1000 / 60, ahead: 3 } );
+		browser.cost.pixels = 0.045;
+		const { prototype } = GPURenderPassEncoder, { draw } = prototype;
+		let calls = 0;
+		const wait = () => browser.busy( { 100: 30, 200: 25 }[ ++ calls % 4800 ] ?? 0 ); // in every twelfth frame
+		prototype.draw = function () { if ( isInside ) wait(); return draw.apply( this, arguments ); };
+		scope = diagnose( { slow: 35 } );
+
+		browser.play( () => {
+
+			for ( let part = 0; part < 40; part ++ ) {
+
+				const encoder = browser.device.createCommandEncoder(), pass = encoder.beginRenderPass( {} );
+				for ( let k = 0; k < 10; k ++ ) { if ( isInside === false ) wait(); pass.draw( 3 ); }
+				browser.device.queue.submit( [ encoder.finish() ] );
+
+			}
+
+		} );
+
+		await browser.run( 10000 );
+		assert.equal( scope.report().main, cause );
+		for ( const other of [ 'gpu', 'script' ] ) if ( other !== cause ) near( shareOf( other ), 0, 0.05, other );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// WebGL 1 does not tell whether the GPU is behind. But when every call is timed, a stop can be seen all the same.
+
+test( 'WebGL 1: a page that is stopped inside of calls waits for the GPU, and JavaScript between them is no waiting', async () => {
+
+	for ( const [ cause, options, pixels, script ] of [ [ 'gpu', { ahead: 4, commands: 700 }, 60 / 400, 0 ], [ 'script', {}, 0.001, 50 ] ] ) {
+
+		start( { webgl1: true, refresh: 6, ...options } );
+		browser.cost.pixels = pixels;
+		browser.play( draws( 400, script ) );
+		await browser.run( 1000 );
+		await record( 4000 );
+		assert.equal( scope.report().main, cause );
+		assert.ok( shareOf( cause ) > 0.9, `${ cause } ${ shareOf( cause ) }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'a slow upload between two draw calls is no stop, and the JavaScript beside it is still JavaScript', async () => {
+
+	const data = new Uint8Array( 8 << 20 );
+	await count( 6000, { refresh: 10 }, { pixels: 0.001, mib: 1.5 }, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) { gl.bufferData( 0, data ); browser.busy( 30 ); } triangle( gl ); } } );
+	const frames = scope.frames();
+	for ( const [ part, ms ] of [ [ 'upload', 12 ], [ 'script', 30 ], [ 'gpu', 0 ] ] ) near( total( frames, part ) / frames.length, ms, 1, part );
 
 } );
 
@@ -1099,8 +1372,7 @@ test( 'an embedded game that nobody sees does not stutter', async () => {
 		await browser.run( 2000 );
 		if ( tells ) browser.scroll( false );
 		browser.refresh = refresh;
-		await browser.run( 4000 );
-		assert.equal( scope.report().main, null, `${ like }: ${ scope.text() }` ); // also while it lasts
+		for ( const ms of [ 3500, 500 ] ) { await browser.run( ms ); assert.equal( scope.report().main, null, `${ like }: ${ scope.text() }` ); } // also while it lasts
 		browser.refresh = 1000 / 60;
 		await browser.run( 700 );
 		if ( tells ) browser.scroll( true );

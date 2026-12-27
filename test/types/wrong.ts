@@ -19,6 +19,8 @@ scope.testGpu( 2 );
 scope.testGpu( { round: 2 } );
 // @ts-expect-error - testGpu() has to be awaited
 console.log( scope.testGpu().main );
+// @ts-expect-error - null if the test cannot tell geometry and draw calls apart
+scope.testGpu().then( ( test ) => test.shares.commands.toFixed( 1 ) );
 // @ts-expect-error - there is no such function
 scope.start();
 

@@ -46,8 +46,8 @@ export interface Report {
 	/** `true`: the game is slow all the time, see `otherCauses` first. `false`: see `causes` first. */
 	steady: boolean;
 	/**
-	 * `true`: the page orders pictures faster than the GPU finishes them. They pile up, so the player sees old ones. `main` is `gpu` then,
-	 * even if no frame is long.
+	 * `true`: the page orders pictures faster than the GPU finishes them. They pile up, so the player sees old ones. `main` is `gpu` then, or
+	 * `building` while shaders are built, even if no frame is long.
 	 */
 	late: boolean;
 	/** Length of the recording. Time in a hidden tab does not count. */
@@ -118,16 +118,19 @@ export interface Frame {
 
 /** What keeps the GPU busy. */
 export interface GpuTest {
-	/** How long the GPU works on a normal frame, in milliseconds. */
+	/** How long one picture takes if everything is drawn as usual, in milliseconds. */
 	frameMs: number;
-	/** The same with almost no pixels to fill. */
+	/** The same with almost no pixels. */
 	withoutPixelsMs: number;
 	/** The same with almost no pixels and only one triangle per draw call. */
 	oneTriangleMs: number;
-	/** What takes the most time: filling the pixels, the geometry, or the draw calls themselves. `null`: no clear answer. */
-	main: 'pixels' | 'geometry' | 'commands' | null;
-	/** How much of the time each of them takes, from 0 to 1. */
-	shares: { pixels: number; geometry: number; commands: number };
+	/**
+	 * What costs the most. `commands` is everything besides pixels and geometry: the draw calls themselves, compute shaders and new data.
+	 * `geometry or commands`: these two cannot be told apart in this game. `null`: the GPU is not the limit, or the browser cannot tell.
+	 */
+	main: 'pixels' | 'geometry' | 'commands' | 'geometry or commands' | null;
+	/** How much shorter a frame would be without each of them, from 0 to 1. They do not add up to 1. `null`: the test cannot tell. */
+	shares: { pixels: number; geometry: number | null; commands: number | null };
 	/** The result in plain words. */
 	text: string;
 }

@@ -42,9 +42,10 @@
     "prepack": "node bin/build.mjs",
     "prepublishOnly": "npm test",
     "demo": "node test/serve.mjs 8960",
-    "test": "node --test \"test/unit/**/*.test.mjs\"",
+    "test": "node --test \"test/unit/**/*.test.mjs\" test/three-warmup/links.test.mjs test/three-warmup/types.test.mjs",
     "test:cli": "node --test \"test/cli/**/*.test.mjs\"",
-    "test:browser": "node test/run.mjs"
+    "test:browser": "node test/run.mjs",
+    "test:warmup": "node --test test/three-warmup/warmup.test.mjs"
   },
   "keywords": [
     "webgl",

@@ -23,11 +23,12 @@ npm test
 | Command | What it checks | What it needs |
 |---|---|---|
 | `npm test` | The calculations, in a simulated browser with exact times. The types. The package as users get it | Nothing else. A few seconds |
-| `npm run test:cli` | The command, in every browser it finds | Chrome, Edge, Chromium or Firefox. Some minutes |
+| `npm run test:cli` | The command, in every browser it finds, or only in those that the variable `STUTTERSCOPE_BROWSERS` names | Chrome, Edge, Chromium or Firefox. Some minutes |
 | `npm run test:browser -- firefox details.html --hidden` | Details in a real browser that do not depend on its speed | The browser you name: `chrome`, `edge`, `firefox`, on a Mac also `safari` |
 | `npm run test:browser -- firefox all` | The right answer for pages with a known problem | The same, a graphics chip, and a visible window. Leave the computer alone meanwhile |
+| `npm run test:warmup` | The warm-up for three.js: counts the shaders of a small game and compares its pictures | Chrome or Firefox, and a graphics chip. About 12 minutes per browser. How to run only a part: see the top of `test/three-warmup/warmup.test.mjs` |
 
-GitHub runs the first three for every change. The last one measures time, so it needs a real computer. Run it before and after you change how something is measured.
+GitHub runs the first three for every change. The other two need a real computer: run `test:browser` before and after you change how something is measured, and `test:warmup` after a change in `src/three-warmup.js`.
 
 ## Rules
 

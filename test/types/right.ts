@@ -86,7 +86,9 @@ const checkGpu = async (): Promise<void> => {
 	await scope.testGpu( { seconds: 1, rounds: 3 } );
 	same<GpuTest[ 'main' ], 'effects' | 'pixels' | 'geometry' | 'commands' | 'compositing' | 'other' | 'geometry or commands' | null>( true );
 	same<GpuTest[ 'shares' ], { effects: number | null; pixels: number; geometry: number | null; commands: number | null; compositing: number | null; other: number | null }>( true );
-	same<GpuTest[ 'withoutEffectsMs' | 'withoutDrawsMs' | 'withoutPictureMs' ], number | null>( true );
+	same<GpuTest[ 'withoutEffectsMs' ], number | null>( true );
+	same<GpuTest[ 'withoutDrawsMs' ], number | null>( true );
+	same<GpuTest[ 'withoutPictureMs' ], number | null>( true );
 	same<GpuTest[ 'unclear' ], boolean>( true );
 	same<GpuTest[ 'measured' ], Record<string, unknown>>( true );
 	console.log( test.shares.pixels * test.frameMs, test.withoutPixelsMs, test.oneTriangleMs, test.text );

@@ -1,0 +1,548 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: unnoticed</title>
+<body style="margin:0">
+<script type="module">
+// A game must not notice the library. This page calls every browser function that the library replaces, in the ways games do: right and wrong,
+// as a method, alone, and on a lost context. It does so without and with the library, and compares all answers and errors.
+// It does not measure time, so it works hidden, and without a graphics chip. ?webgpu: it is a failure if WebGPU is missing.
+
+import { diagnose, paceFrames } from '../src/index.js';
+import { finish, query } from './lib.js';
+
+// alert() and its relatives would wait for a person. In a frame with these limits they return at once, so the page opens itself in one.
+
+if ( query.has( 'inside' ) === false ) {
+
+	const inside = document.createElement( 'iframe' ), address = new URL( location );
+	address.searchParams.set( 'inside', '' );
+	inside.sandbox = 'allow-scripts allow-same-origin';
+	inside.style = 'width:600px;height:300px;border:0';
+	inside.src = address;
+	addEventListener( 'message', ( { data } ) => finish( { out: data } ) );
+	document.body.append( inside );
+	await new Promise( () => {} );
+
+}
+
+const out = [], check = ( name, ok, seen ) => out.push( { name, ok, top: JSON.stringify( seen ) ?? null, share: 0 } );
+
+const newCanvas = ( size ) => { const canvas = document.createElement( 'canvas' ); canvas.width = canvas.height = size; document.body.append( canvas ); return canvas; };
+
+// Extensions with drawing functions, and arguments that draw one triangle, or two at once
+
+const ZERO = new Int32Array( 2 ), THREE = new Int32Array( [ 3, 3 ] ), ONE = new Int32Array( [ 1, 1 ] ), FIRST = new Uint32Array( 2 );
+const EXTENSIONS = {
+	ANGLE_instanced_arrays: { drawArraysInstancedANGLE: [ 4, 0, 3, 1 ], drawElementsInstancedANGLE: [ 4, 3, 5123, 0, 1 ] },
+	WEBGL_multi_draw: { multiDrawArraysWEBGL: [ 4, ZERO, 0, THREE, 0, 2 ], multiDrawElementsWEBGL: [ 4, THREE, 0, 5123, ZERO, 0, 2 ],
+		multiDrawArraysInstancedWEBGL: [ 4, ZERO, 0, THREE, 0, ONE, 0, 2 ], multiDrawElementsInstancedWEBGL: [ 4, THREE, 0, 5123, ZERO, 0, ONE, 0, 2 ] },
+	WEBGL_draw_instanced_base_vertex_base_instance: { drawArraysInstancedBaseInstanceWEBGL: [ 4, 0, 3, 1, 0 ], drawElementsInstancedBaseVertexBaseInstanceWEBGL: [ 4, 3, 5123, 0, 1, 0, 0 ] },
+	WEBGL_multi_draw_instanced_base_vertex_base_instance: { multiDrawArraysInstancedBaseInstanceWEBGL: [ 4, ZERO, 0, THREE, 0, ONE, 0, FIRST, 0, 2 ],
+		multiDrawElementsInstancedBaseVertexBaseInstanceWEBGL: [ 4, THREE, 0, 5123, ZERO, 0, ONE, 0, ZERO, 0, FIRST, 0, 2 ] }
+};
+
+// Everything that has functions: the window, the prototypes of all classes, and those of the extensions, which have no public name
+
+const owners = new Map( [ [ window, 'window' ] ] );
+for ( const name of Object.getOwnPropertyNames( window ) ) if ( window[ name ]?.prototype instanceof Object ) owners.set( window[ name ].prototype, name );
+
+for ( const type of [ 'webgl', 'webgl2' ] ) {
+
+	const gl = newCanvas( 1 ).getContext( type );
+	for ( const name of Object.keys( EXTENSIONS ) ) { const extension = gl?.getExtension( name ); if ( extension ) owners.set( Object.getPrototypeOf( extension ), name ); }
+
+}
+
+const functions = () => new Map( [ ...owners ].flatMap( ( [ owner, place ] ) => Object.entries( Object.getOwnPropertyDescriptors( owner ) ).filter( ( [ , { value } ] ) => typeof value === 'function' ).map( ( [ name, { value } ] ) => [ `${ place }.${ name }`, value ] ) ) );
+const placeOf = ( object, name ) => { while ( Object.hasOwn( object, name ) === false ) object = Object.getPrototypeOf( object ); return `${ owners.get( object ) }.${ name }`; };
+const before = functions(), called = new Set();
+let hasWebGPU = false;
+
+// The game
+
+const VERTEX = [ 'attribute vec4 place; uniform vec4 size; void main() { gl_Position = place * size; }',
+	'#version 300 es\nin vec4 place; uniform vec4 size; uniform Block { vec4 move; }; out vec4 sent; void main() { sent = place * size + move; gl_Position = sent; }' ];
+const FRAGMENT = [ 'precision highp float; uniform sampler2D map; void main() { gl_FragColor = texture2D( map, vec2( 0.5 ) ) + 0.2; }',
+	'#version 300 es\nprecision highp float; uniform sampler2D map; in vec4 sent; out vec4 color; void main() { color = texture( map, vec2( 0.5 ) ) + 0.2; }' ];
+const WGSL = `@vertex fn v( @builtin( vertex_index ) i: u32 ) -> @builtin( position ) vec4f { return vec4f( f32( i & 1u ) * 4.0 - 1.0, f32( i >> 1u ) * 4.0 - 1.0, 0.0, 1.0 ); }
+@fragment fn f() -> @location( 0 ) vec4f { return vec4f( 0.2, 0.4, 0.6, 1.0 ); }
+@compute @workgroup_size( 1 ) fn c() {}`;
+const CHANCE = /clientWaitSync|getQueryParameter|requestAnimationFrame/; // their answers are different every time
+
+/** Plays it once. `late()` is called when the drawing contexts exist already. `old`: functions that were kept from earlier. Gives a list of [ call, answer ]. */
+const play = async ( late = () => {}, old = new Map() ) => {
+
+	const answers = [], waiting = [], numbers = new Map();
+
+	// All that a game can see of an answer. The number tells whether it is an object that came back before.
+
+	const describe = ( x, numbered = false ) => {
+
+		if ( Object( x ) !== x ) return typeof x === 'string' ? JSON.stringify( x ) : String( x );
+		if ( Array.isArray( x ) || ArrayBuffer.isView( x ) ) return `${ x.constructor.name }( ${ Array.from( x, ( y ) => describe( y, numbered ) ).join() } )`;
+		if ( numbered && numbers.has( x ) === false ) numbers.set( x, numbers.size + 1 );
+		const facts = [];
+		for ( const name in x ) if ( /^[a-z]/.test( name ) && ( Object( x[ name ] ) !== x[ name ] || ArrayBuffer.isView( x[ name ] ) ) ) facts.push( `${ name } ${ describe( x[ name ] ) }` );
+		return `${ Object.prototype.toString.call( x ).slice( 8, - 1 ) }${ numbered ? ` ${ numbers.get( x ) }` : '' }( ${ facts.join() } )`;
+
+	};
+
+	const complaint = ( error ) => `throws ${ Object.prototype.toString.call( error ).slice( 8, - 1 ) } ${ error?.name }: ${ error?.message }`;
+
+	const note = ( what, get, numbered = false ) => {
+
+		const answer = [ what, '' ];
+		answers.push( answer );
+
+		try {
+
+			const x = get();
+			answer[ 1 ] = CHANCE.test( what ) ? typeof x : describe( x, numbered );
+			if ( x instanceof Promise ) waiting.push( x.then( ( y ) => { answer[ 1 ] += `, then ${ describe( y ) }`; }, ( error ) => { answer[ 1 ] += `, then ${ complaint( error ) }`; } ) );
+			return x;
+
+		} catch ( error ) { answer[ 1 ] = complaint( error ); }
+
+	};
+
+	/** A function for the browser to call. */
+	const later = ( what ) => {
+
+		const answer = [ what, 'is not called' ];
+		answers.push( answer );
+		return function ( ...args ) { answer[ 1 ] = `is called with ${ args.map( ( x ) => typeof x !== 'number' ? describe( x ) : Math.abs( x - performance.now() ) < 5000 ? 'the time' : 'a wrong time' ).join() } on ${ describe( this ) }`; };
+
+	};
+
+	const call = ( object, name, args ) => {
+
+		const place = placeOf( object, name ), f = old.get( place ) ?? object[ name ], lists = args.filter( ArrayBuffer.isView );
+		const result = note( place, () => f.apply( object, args ), true );
+		if ( lists.length > 0 ) note( `${ place }, the lists of the game`, () => lists );
+		note( `${ place } alone`, () => ( 0, f )( ...args ) ); // right for the functions of the window
+		note( `${ place } on another object`, () => f.apply( {}, args ) );
+		if ( args.length > 0 ) note( `${ place } without arguments`, () => f.call( object ) );
+		called.add( place );
+		return result;
+
+	};
+
+	/** The same object, but every call goes through call(). */
+	const watch = ( object ) => object && new Proxy( {}, {
+		get: ( _, name ) => typeof object[ name ] === 'function' ? ( ...args ) => call( object, name, args ) : object[ name ],
+		set: ( _, name, value ) => { object[ name ] = value; return true; }
+	} );
+
+	const frame = ( work ) => new Promise( ( resolve ) => requestAnimationFrame( () => { work(); resolve(); } ) );
+	const small = newCanvas( 4 ); // a picture for textures
+	small.getContext( '2d' ).fillRect( 1, 1, 2, 2 );
+
+	const drawWebGL = ( g, two ) => {
+
+		// An error waits until the game asks for it. Here one is always waiting, so it would be noticed if the library took it: 0 is wrong for enable().
+
+		const errors = () => { for ( let i = 0; i < 9 && g.getError() > 0; i ++ ); g.enable( 0 ); };
+
+		// Every drawing call has a picture of its own. So none can hide that another one is missing.
+
+		const paint = ( object, name, args ) => {
+
+			g.clear( g.COLOR_BUFFER_BIT );
+			object[ name ]( ...args );
+			g.readPixels( 0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 4 ) );
+
+		};
+
+		g.enable( 0 );
+		const program = g.createProgram();
+		let shader;
+
+		for ( const [ type, texts ] of [ [ g.VERTEX_SHADER, VERTEX ], [ g.FRAGMENT_SHADER, FRAGMENT ] ] ) {
+
+			shader = g.createShader( type );
+			g.shaderSource( shader, texts[ Number( two ) ] );
+			g.compileShader( shader );
+			g.getShaderParameter( shader, g.COMPILE_STATUS );
+			g.getShaderInfoLog( shader );
+			g.attachShader( program, shader );
+
+		}
+
+		if ( two ) g.transformFeedbackVaryings( program, [ 'sent' ], g.INTERLEAVED_ATTRIBS );
+		g.linkProgram( program );
+		g.getProgramParameter( program, g.LINK_STATUS );
+		g.getProgramInfoLog( program );
+		g.useProgram( program );
+		g.isProgram( program );
+		g.isShader( shader );
+		g.getActiveUniform( program, 0 );
+		g.getActiveAttrib( program, 0 );
+		const size = g.getUniformLocation( program, 'size' ), place = g.getAttribLocation( program, 'place' );
+		g.uniform4f( size, 1, 1, 1, 1 );
+		g.getUniform( program, size );
+
+		if ( two ) {
+
+			g.getUniformBlockIndex( program, 'Block' );
+			g.getUniformIndices( program, [ 'size' ] );
+			g.getActiveUniforms( program, [ 0 ], g.UNIFORM_TYPE );
+			g.getActiveUniformBlockParameter( program, 0, g.UNIFORM_BLOCK_DATA_SIZE );
+			g.getActiveUniformBlockName( program, 0 );
+			g.uniformBlockBinding( program, 0, 0 );
+			g.getFragDataLocation( program, 'color' );
+			g.getTransformFeedbackVarying( program, 0 );
+			g.bindBufferBase( g.UNIFORM_BUFFER, 0, g.createBuffer() );
+			g.bufferData( g.UNIFORM_BUFFER, 16, g.DYNAMIC_DRAW );
+			g.getIndexedParameter( g.UNIFORM_BUFFER_BINDING, 0 );
+			const list = g.createVertexArray();
+			g.bindVertexArray( list );
+			g.isVertexArray( list );
+
+		}
+
+		const corners = new Float32Array( [ - 1, - 1, 0, 1, 3, - 1, 0, 1, - 1, 3, 0, 1 ] ), buffer = g.createBuffer();
+		g.bindBuffer( g.ARRAY_BUFFER, buffer );
+		g.bufferData( g.ARRAY_BUFFER, corners, g.STATIC_DRAW );
+		g.bufferSubData( g.ARRAY_BUFFER, 0, corners );
+		g.getBufferParameter( g.ARRAY_BUFFER, g.BUFFER_SIZE );
+		g.isBuffer( buffer );
+		g.enableVertexAttribArray( place );
+		g.vertexAttribPointer( place, 4, g.FLOAT, false, 0, 0 );
+		g.getVertexAttrib( place, g.VERTEX_ATTRIB_ARRAY_ENABLED );
+		g.bindBuffer( g.ELEMENT_ARRAY_BUFFER, g.createBuffer() );
+		g.bufferData( g.ELEMENT_ARRAY_BUFFER, new Uint16Array( [ 0, 1, 2 ] ), g.STATIC_DRAW );
+		errors();
+
+		// Drawing into a texture
+
+		const [ map, target ] = [ g.createTexture(), g.createTexture() ], framebuffer = g.createFramebuffer(), renderbuffer = g.createRenderbuffer();
+		g.bindTexture( g.TEXTURE_2D, target );
+		g.texImage2D( g.TEXTURE_2D, 0, g.RGBA, 4, 4, 0, g.RGBA, g.UNSIGNED_BYTE, null );
+		g.bindRenderbuffer( g.RENDERBUFFER, renderbuffer );
+		g.renderbufferStorage( g.RENDERBUFFER, g.DEPTH_COMPONENT16, 4, 4 );
+		g.getRenderbufferParameter( g.RENDERBUFFER, g.RENDERBUFFER_WIDTH );
+		g.isRenderbuffer( renderbuffer );
+		g.bindFramebuffer( g.FRAMEBUFFER, framebuffer );
+		g.framebufferTexture2D( g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, target, 0 );
+		g.framebufferRenderbuffer( g.FRAMEBUFFER, g.DEPTH_ATTACHMENT, g.RENDERBUFFER, renderbuffer );
+		g.checkFramebufferStatus( g.FRAMEBUFFER );
+		g.getFramebufferAttachmentParameter( g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE );
+		g.isFramebuffer( framebuffer );
+		g.clear( g.COLOR_BUFFER_BIT );
+		g.bindFramebuffer( g.FRAMEBUFFER, null );
+		errors();
+
+		g.bindTexture( g.TEXTURE_2D, map );
+		g.texParameteri( g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR );
+		g.texImage2D( g.TEXTURE_2D, 0, g.RGBA, 4, 4, 0, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 64 ).fill( 50 ) );
+		g.texSubImage2D( g.TEXTURE_2D, 0, 0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 4 ) );
+		g.texImage2D( g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, small );
+		g.texSubImage2D( g.TEXTURE_2D, 0, 0, 0, g.RGBA, g.UNSIGNED_BYTE, small );
+		g.generateMipmap( g.TEXTURE_2D );
+		g.getTexParameter( g.TEXTURE_2D, g.TEXTURE_MIN_FILTER );
+		g.isTexture( map );
+		errors();
+
+		// Drawing on the screen, and questions about it
+
+		g.viewport( 0, 0, 8, 8 );
+		g.clearColor( 0.1, 0.2, 0.3, 1 );
+		paint( g, 'drawArrays', [ g.TRIANGLES, 0, 3 ] );
+		paint( g, 'drawElements', [ g.TRIANGLES, 3, g.UNSIGNED_SHORT, 0 ] );
+		g.validateProgram( program );
+		g.getProgramParameter( program, g.VALIDATE_STATUS );
+		g.readPixels( 0, 0, 2, 2, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 16 ) );
+		g.enable( g.SCISSOR_TEST );
+		g.isEnabled( g.SCISSOR_TEST );
+		g.scissor( 1, 2, 3, 4 );
+		for ( const name of [ g.SCISSOR_BOX, g.VIEWPORT, g.CURRENT_PROGRAM, g.MAX_TEXTURE_SIZE, g.SCISSOR_TEST ] ) g.getParameter( name );
+		g.disable( g.SCISSOR_TEST );
+		errors();
+
+		for ( const [ name, calls ] of Object.entries( EXTENSIONS ) ) {
+
+			const extension = watch( g.getExtension( name ) );
+			if ( extension ) for ( const [ f, args ] of Object.entries( calls ) ) if ( extension[ f ] ) paint( extension, f, args );
+
+		}
+
+		errors();
+
+		if ( two ) {
+
+			const [ sampler, question, records, sent ] = [ g.createSampler(), g.createQuery(), g.createTransformFeedback(), g.createBuffer() ];
+			g.samplerParameteri( sampler, g.TEXTURE_MIN_FILTER, g.LINEAR );
+			g.getSamplerParameter( sampler, g.TEXTURE_MIN_FILTER );
+			g.isSampler( sampler );
+			g.beginQuery( g.ANY_SAMPLES_PASSED, question );
+			paint( g, 'drawElementsInstanced', [ g.TRIANGLES, 3, g.UNSIGNED_SHORT, 0, 1 ] );
+			g.endQuery( g.ANY_SAMPLES_PASSED );
+			g.getQueryParameter( question, g.QUERY_RESULT_AVAILABLE );
+			g.isQuery( question );
+			paint( g, 'drawArraysInstanced', [ g.TRIANGLES, 0, 3, 1 ] );
+			paint( g, 'drawRangeElements', [ g.TRIANGLES, 0, 2, 3, g.UNSIGNED_SHORT, 0 ] );
+			g.getInternalformatParameter( g.RENDERBUFFER, g.RGBA8, g.SAMPLES );
+			errors();
+
+			g.bindBuffer( g.ARRAY_BUFFER, null );
+			g.bindTransformFeedback( g.TRANSFORM_FEEDBACK, records );
+			g.isTransformFeedback( records );
+			g.bindBufferBase( g.TRANSFORM_FEEDBACK_BUFFER, 0, sent );
+			g.bufferData( g.TRANSFORM_FEEDBACK_BUFFER, 48, g.STREAM_READ );
+			g.beginTransformFeedback( g.TRIANGLES );
+			g.drawArrays( g.TRIANGLES, 0, 3 );
+			g.endTransformFeedback();
+			g.getBufferSubData( g.TRANSFORM_FEEDBACK_BUFFER, 0, new Float32Array( 12 ) );
+			g.bindTransformFeedback( g.TRANSFORM_FEEDBACK, null );
+			errors();
+
+			g.bindBuffer( g.PIXEL_PACK_BUFFER, g.createBuffer() );
+			g.bufferData( g.PIXEL_PACK_BUFFER, 16, g.STREAM_READ );
+			g.readPixels( 0, 0, 2, 2, g.RGBA, g.UNSIGNED_BYTE, 0 );
+			g.getBufferSubData( g.PIXEL_PACK_BUFFER, 0, new Uint8Array( 16 ) );
+			g.bindBuffer( g.PIXEL_PACK_BUFFER, null );
+			const mark = g.fenceSync( g.SYNC_GPU_COMMANDS_COMPLETE, 0 );
+			g.clientWaitSync( mark, g.SYNC_FLUSH_COMMANDS_BIT, 0 );
+			g.isSync( mark );
+			errors();
+
+			g.bindTexture( g.TEXTURE_3D, g.createTexture() );
+			g.texImage3D( g.TEXTURE_3D, 0, g.RGBA, 4, 4, 1, 0, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 64 ) );
+			g.texSubImage3D( g.TEXTURE_3D, 0, 0, 0, 0, 1, 1, 1, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 4 ) );
+			g.copyTexSubImage3D( g.TEXTURE_3D, 0, 0, 0, 0, 0, 0, 2, 2 );
+			errors();
+
+			g.clearBufferfv( g.COLOR, 0, [ 0.5, 0.5, 0.5, 1 ] );
+			g.clearBufferiv( g.STENCIL, 0, [ 0 ] );
+			g.clearBufferfi( g.DEPTH_STENCIL, 0, 1, 0 );
+			g.bindFramebuffer( g.READ_FRAMEBUFFER, framebuffer );
+			g.blitFramebuffer( 0, 0, 2, 2, 0, 0, 2, 2, g.COLOR_BUFFER_BIT, g.NEAREST );
+			g.bindFramebuffer( g.READ_FRAMEBUFFER, null );
+			g.readPixels( 0, 0, 3, 1, g.RGBA, g.UNSIGNED_BYTE, new Uint8Array( 12 ) );
+			errors();
+			g.clearBufferuiv( g.COLOR, 0, [ 0, 0, 0, 0 ] ); // an error here, this canvas has other numbers
+			errors();
+
+		}
+
+		// Compressed pictures: 8 bytes for 4 x 4 pixels. Without such an extension, or where the format is not allowed, this is an error.
+
+		const format = g.getExtension( 'WEBGL_compressed_texture_s3tc' )?.COMPRESSED_RGB_S3TC_DXT1_EXT ?? g.getExtension( 'WEBGL_compressed_texture_etc' )?.COMPRESSED_RGB8_ETC2 ?? 0;
+		g.bindTexture( g.TEXTURE_2D, g.createTexture() );
+		g.compressedTexImage2D( g.TEXTURE_2D, 0, format, 4, 4, 0, new Uint8Array( 8 ) );
+		g.compressedTexSubImage2D( g.TEXTURE_2D, 0, 0, 0, 4, 4, format, new Uint8Array( 8 ) );
+		errors();
+
+		if ( two ) {
+
+			g.bindTexture( g.TEXTURE_2D_ARRAY, g.createTexture() );
+			g.compressedTexImage3D( g.TEXTURE_2D_ARRAY, 0, format, 4, 4, 1, 0, new Uint8Array( 8 ) );
+			g.compressedTexSubImage3D( g.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 4, 4, 1, format, new Uint8Array( 8 ) );
+			errors();
+
+		}
+
+		g.bindTexture( g.TEXTURE_2D, map );
+		g.copyTexImage2D( g.TEXTURE_2D, 0, g.RGBA, 0, 0, 4, 4, 0 );
+		g.copyTexSubImage2D( g.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2 );
+		g.finish();
+		errors();
+
+	};
+
+	const drawPictures = ( canvas, newOne ) => { // `canvas` has a 3D picture
+
+		const w = watch( window ), [ flat, solid ] = [ newOne(), newOne() ], c = watch( watch( flat ).getContext( '2d' ) ), files = watch( flat );
+		files.getContext( '2d' ); // the same again
+		files.getContext( 'webgl' );
+		c.fillStyle = '#123456';
+		c.fillRect( 0, 0, 4, 4 );
+		c.getImageData( 0, 0, 1, 1 );
+		c.drawImage( canvas, 0, 0 );
+		c.drawImage( canvas, 0, 0, 4, 4 );
+		c.drawImage( canvas, 0, 0, 4, 4, 0, 0, 2, 2 );
+		c.getImageData( 0, 0, 2, 2 );
+
+		const gl = watch( solid ).getContext( 'webgl' );
+		gl?.clearColor( 0.4, 0.6, 0.8, 1 );
+		gl?.clear( gl.COLOR_BUFFER_BIT );
+
+		for ( const x of [ files, watch( solid ) ] ) {
+
+			x.toDataURL?.();
+			x.toDataURL?.( 'image/jpeg', 0.5 );
+			x.toBlob?.( later( 'the function for toBlob()' ) );
+			x.convertToBlob?.( { type: 'image/png' } );
+
+		}
+
+		w.createImageBitmap( canvas );
+		w.createImageBitmap( canvas, 0, 0, 2, 2 );
+		w.createImageBitmap( flat );
+		w.createImageBitmap( new ImageData( 2, 2 ) );
+		w.alert( 'Hello' );
+		w.confirm( 'Really?' );
+		w.prompt( 'Your name?', 'nobody' );
+		w.print();
+		w.requestAnimationFrame( later( 'the function for a frame' ) );
+		w.cancelAnimationFrame( 0 );
+		const never = later( 'the function for a frame that is cancelled' );
+		cancelAnimationFrame( requestAnimationFrame( never ) );
+		window.cancelAnimationFrame( window.requestAnimationFrame( never ) );
+		w.requestAnimationFrame( null );
+
+	};
+
+	const drawWebGPU = async ( device ) => {
+
+		const errors = [], canvas = newCanvas( 8 ), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat(), { INDEX, INDIRECT, COPY_DST, MAP_READ } = GPUBufferUsage;
+		device.onuncapturederror = ( { error } ) => errors.push( error.message );
+		context.configure( { device, format } );
+		const d = watch( device ), queue = watch( device.queue ), c = watch( context );
+
+		const module = d.createShaderModule( { code: WGSL } ), work = { layout: 'auto', compute: { module, entryPoint: 'c' } };
+		const picture = { layout: 'auto', vertex: { module, entryPoint: 'v' }, fragment: { module, entryPoint: 'f', targets: [ { format } ] } };
+		const pipeline = d.createRenderPipeline( picture ), compute = d.createComputePipeline( work );
+		d.createRenderPipelineAsync( picture );
+		d.createComputePipelineAsync( work );
+
+		const counts = d.createBuffer( { size: 64, usage: INDIRECT, mappedAtCreation: true } ), indices = d.createBuffer( { size: 8, usage: INDEX | COPY_DST } );
+		const range = watch( counts ).getMappedRange();
+		new Uint32Array( range ).set( [ 3, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1 ] );
+		watch( counts ).unmap();
+		queue.writeBuffer( indices, 0, new Uint16Array( [ 0, 1, 2, 0 ] ) );
+		const texture = device.createTexture( { size: [ 8, 8 ], format, usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT } );
+		queue.writeTexture( { texture }, new Uint8Array( 64 ), { bytesPerRow: 16 }, [ 4, 4 ] );
+		queue.copyExternalImageToTexture( { source: small }, { texture }, [ 4, 4 ] );
+
+		const draws = [ [ 'draw', 3 ], [ 'drawIndexed', 3 ], [ 'drawIndirect', counts, 0 ], [ 'drawIndexedIndirect', counts, 0 ] ];
+		const prepare = ( x ) => { x.setPipeline( pipeline ); x.setIndexBuffer( indices, 'uint16' ); return x; };
+		const bundler = prepare( watch( device.createRenderBundleEncoder( { colorFormats: [ format ] } ) ) );
+		for ( const [ name, ...args ] of draws ) bundler[ name ]( ...args );
+		const bundle = bundler.finish();
+
+		const encoder = d.createCommandEncoder(), read = device.createBuffer( { size: 32, usage: COPY_DST | MAP_READ } );
+		c.getCurrentTexture();
+
+		for ( const target of [ texture, c.getCurrentTexture() ] ) { // the second one is the same as before
+
+			// Every call paints one pixel of the first row, so that none can hide that another one is missing. The last list can be read only once.
+
+			const pass = encoder.beginRenderPass( { colorAttachments: [ { view: target.createView(), loadOp: 'clear', storeOp: 'store' } ] } ), p = prepare( watch( pass ) );
+			const lists = [ [ bundle ], new Set( [ bundle ] ), [ bundle ].values() ].map( ( list ) => [ 'executeBundles', list ] );
+			[ ...draws, ...lists ].forEach( ( [ name, ...args ], x ) => { pass.setScissorRect( x, 0, 1, 1 ); p[ name ]( ...args ); } );
+			pass.end();
+
+		}
+
+		const computing = encoder.beginComputePass();
+		computing.setPipeline( compute );
+		watch( computing ).dispatchWorkgroups( 1 );
+		watch( computing ).dispatchWorkgroupsIndirect( counts, 32 );
+		computing.end();
+		encoder.copyTextureToBuffer( { texture }, { buffer: read }, [ 8, 1 ] );
+		queue.submit( [ encoder.finish() ] );
+
+		await read.mapAsync( GPUMapMode.READ );
+		const seen = watch( read ).getMappedRange( 0, 32 );
+		note( 'the picture of WebGPU', () => new Uint8Array( seen ) );
+		watch( read ).unmap();
+		note( 'errors of WebGPU', () => errors );
+		device.destroy();
+		await device.lost;
+		d.createBuffer( { size: 64, usage: INDIRECT } );
+		queue.submit( [] );
+
+	};
+
+	// From here on in the order of a game
+
+	const contexts = [ 'webgl', 'webgl2' ].map( ( type ) => { const canvas = newCanvas( 8 ); return { type, canvas, gl: watch( canvas ).getContext( type, { preserveDrawingBuffer: true } ) }; } ).filter( ( { gl } ) => gl );
+	for ( const { gl } of contexts ) for ( const name of Object.keys( EXTENSIONS ) ) gl.getExtension( name );
+	late();
+
+	for ( const { type, canvas, gl } of contexts ) {
+
+		const draw = () => drawWebGL( watch( gl ), type === 'webgl2' );
+		await frame( draw );
+		await frame( draw );
+		await frame( () => drawPictures( canvas, () => newCanvas( 4 ) ) );
+		if ( window.OffscreenCanvas ) await frame( () => drawPictures( canvas, () => new OffscreenCanvas( 4, 4 ) ) );
+
+		// The browser takes the context away, and gives it back after some frames or at once
+
+		const lose = gl.getExtension( 'WEBGL_lose_context' ), event = ( name ) => new Promise( ( resolve ) => canvas.addEventListener( name, ( e ) => { e.preventDefault(); setTimeout( resolve ); }, { once: true } ) );
+
+		for ( const frames of [ 2, 0 ] ) {
+
+			const lost = event( 'webglcontextlost' ), back = event( 'webglcontextrestored' );
+			await frame( () => { draw(); lose.loseContext(); if ( frames > 0 ) draw(); } );
+			await lost;
+			for ( let i = 0; i < frames; i ++ ) await frame( draw );
+			lose.restoreContext();
+			await back;
+			await frame( draw );
+			await frame( draw );
+
+		}
+
+	}
+
+	const device = await ( await navigator.gpu?.requestAdapter() )?.requestDevice();
+	hasWebGPU = Boolean( device );
+	if ( device ) await drawWebGPU( device );
+	await frame( () => {} );
+	await Promise.all( waiting );
+	await frame( () => {} );
+	document.querySelectorAll( 'canvas' ).forEach( ( canvas ) => canvas.remove() );
+	return answers;
+
+};
+
+// With and without the library
+
+const compare = ( name, a, b ) => {
+
+	const show = ( [ what, answer ] = [ 'nothing', '' ] ) => `${ what }: ${ answer }`, different = [];
+	for ( let i = 0; i < Math.max( a.length, b.length ); i ++ ) if ( show( a[ i ] ) !== show( b[ i ] ) ) different.push( `${ show( a[ i ] ) } | ${ show( b[ i ] ) }` );
+	check( `${ name }: ${ b.length } answers`, different.length === 0, different.length === 0 ? undefined : [ different.length, ...[ ...new Set( different ) ].slice( 0, 20 ) ] );
+
+};
+
+const changed = () => [ ...functions() ].filter( ( [ place, f ] ) => before.get( place ) !== f ).map( ( [ place ] ) => place );
+const without = await play();
+compare( 'the game gives the same answers twice', without, await play() );
+
+let scope = diagnose();
+compare( 'with the recorder', without, await play() );
+const replaced = new Set( changed() ), report = scope.report();
+check( 'the recorder goes on', ! report.error && report.drawnFrames > 5 && scope.text().includes( 'frames per second' ), [ report.error ?? null, report.drawnFrames ] );
+const speechless = [];
+
+for ( const [ place, f ] of functions() ) if ( replaced.has( place ) ) {
+
+	try { Promise.resolve( f() ).catch( () => {} ); } catch { /* the game would see this error without the library as well */ }
+	try { scope.report(); scope.text(); } catch ( error ) { speechless.push( `${ place }: ${ error.message }` ); }
+
+}
+
+check( 'the recorder has an answer after every wrong call', speechless.length === 0, speechless );
+scope.stop();
+
+compare( 'with a recorder that is started later', without, await play( () => { scope = diagnose(); } ) );
+const old = functions();
+scope.stop();
+compare( 'with functions that the game has kept from a recorder', without, await play( undefined, old ) );
+
+const pacing = paceFrames();
+for ( const place of changed() ) replaced.add( place );
+compare( 'with paceFrames()', without, await play() );
+pacing.stop();
+
+const missing = [ ...replaced ].filter( ( place ) => called.has( place ) === false && ( hasWebGPU || place.startsWith( 'GPU' ) === false ) );
+check( `every replaced function was called (${ called.size })`, missing.length === 0, missing );
+if ( hasWebGPU === false ) check( 'WebGPU was not tested, this browser has no graphics adapter for it here', query.has( 'webgpu' ) === false );
+check( 'everything is put back', changed().length === 0, changed() );
+if ( query.has( 'show' ) ) check( 'all answers', true, without );
+parent.postMessage( out );
+</script>

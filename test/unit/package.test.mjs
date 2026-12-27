@@ -144,8 +144,9 @@ const realObjects = async () => {
 		scope = diagnose( { slow: 40, low: 1 } );
 		objects.nothing = [ 'Report', scope.report() ];
 		const data = new Uint8Array( 4 * 1048576 );
-		browser.cost.mibGpu = 8;
-		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long
+		Object.assign( browser.cost, { mibGpu: 8, page: 25 } );
+		browser.addElement( { names: 'menu', style: { backdropFilter: 'blur( 10px )' }, ms: 10 } );
+		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long. An HTML effect lies over it
 
 			browser.cost.pixels = i < 10 ? 3 : 30;
 			if ( i >= 10 ) gl.bufferSubData( 34962, 0, data );
@@ -156,7 +157,7 @@ const realObjects = async () => {
 		} );
 		await browser.run( 1000 );
 		const test = scope.testGpu();
-		await browser.run( 10000 );
+		await browser.run( 30000 );
 		await test;
 
 		// An empty value says nothing about its type, so everything has to be there at least once.

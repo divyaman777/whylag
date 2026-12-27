@@ -66,6 +66,16 @@ test( 'everything named in package.json is there, the code and its types', () =>
 
 } );
 
+test( 'npx can take it from GitHub without the development dependencies', () => {
+
+	// With one of these scripts, npm would install them all first (84 MB), only to pack a few files. So dist/ is committed, and build.test.mjs
+	// makes sure that it is up to date.
+
+	const { scripts } = JSON.parse( read( 'package.json' ) );
+	assert.deepEqual( [ 'preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'build' ].filter( ( name ) => name in scripts ), [] );
+
+} );
+
 test( 'bundlers do not leave out the console version', () => {
 
 	const { exports, sideEffects } = JSON.parse( read( 'package.json' ) );

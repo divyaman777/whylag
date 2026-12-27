@@ -34,6 +34,6 @@ GitHub runs the first three for every change of the code. The other two need a r
 
 1. **First a failing test.** Write a test that fails because of the mistake, then correct the code. A test that has never failed proves nothing.
 2. Run a new test five times. One that fails now and then is worse than none.
-3. After a change in `src`, run `npm run build` and commit `dist/stutterscope.js` as well: people copy that file from here. `npm test` fails if it is out of date.
+3. After a change in `src`, run `npm run dist` and commit `dist/stutterscope.js` as well: people copy that file from here. `npm test` fails if it is out of date.
 4. Every number in the documentation comes from a measurement. Say on which computer and in which browser, how often you repeated it, and what went wrong.
 5. The library works without other packages, and in every browser that has WebGL. If a browser lacks a function, the library says what it cannot know instead of guessing.

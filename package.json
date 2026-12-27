@@ -38,8 +38,7 @@
     "AI-GUIDE.md"
   ],
   "scripts": {
-    "build": "node bin/build.mjs",
-    "prepack": "node bin/build.mjs",
+    "dist": "node bin/build.mjs",
     "prepublishOnly": "npm test",
     "demo": "node test/serve.mjs 8960",
     "test": "node --test \"test/unit/**/*.test.mjs\" test/three-warmup/links.test.mjs test/three-warmup/types.test.mjs",

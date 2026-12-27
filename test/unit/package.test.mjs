@@ -130,8 +130,14 @@ const realObjects = async () => {
 		const { diagnose, showPanel, paceFrames } = await import( pathToFileURL( path.join( installed, 'src/index.js' ) ) );
 		scope = diagnose( { slow: 40, low: 1 } );
 		objects.nothing = [ 'Report', scope.report() ];
-		browser.cost.pixels = 30; // a slow GPU, a page that asks it now and then, and one long frame
-		browser.play( ( i, gl ) => { gl.drawArrays( 4, 0, 3 ); if ( i % 10 === 0 ) gl.readPixels(); browser.busy( i === 5 ? 60 : 5 ); } );
+		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow, the page asks it now and then, and one frame is long
+
+			browser.cost.pixels = i < 10 ? 3 : 30;
+			gl.drawArrays( 4, 0, 3 );
+			if ( i % 10 === 5 ) gl.readPixels();
+			browser.busy( i === 15 ? 60 : 1 );
+
+		} );
 		await browser.run( 1000 );
 		const test = scope.testGpu();
 		await browser.run( 10000 );

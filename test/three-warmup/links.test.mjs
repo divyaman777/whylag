@@ -48,7 +48,7 @@ function invent( { extension, sideBySide = false, ms } ) {
 
 	};
 
-	globalThis.setTimeout = ( callback, delay ) => { timers.push( { callback, at: state.clock + delay } ); return timers.at( - 1 ); };
+	globalThis.setTimeout = ( callback, delay ) => { timers.push( { callback, at: state.clock + delay } ); return timers[ timers.length - 1 ]; };
 	globalThis.clearTimeout = ( timer ) => { const i = timers.indexOf( timer ); if ( i !== - 1 ) timers.splice( i, 1 ); };
 	performance.now = () => state.clock;
 
@@ -172,6 +172,30 @@ test( 'a question that cannot wait gets the right answer', () => {
 		assert.deepEqual( state.order, [ 'second', 'first' ] );
 
 	} finally { end(); }
+
+} );
+
+test( 'works without the functions that Safari has only since 2022', () => {
+
+	const newer = [ [ Object, 'hasOwn' ], [ Array.prototype, 'at' ], [ Array.prototype, 'findLast' ], [ globalThis, 'structuredClone' ] ]
+		.map( ( [ owner, name ] ) => [ owner, name, Object.getOwnPropertyDescriptor( owner, name ) ] );
+	const { gl, state, run, end } = invent( { extension: true, ms: 10 } ), program = { name: 'a' };
+
+	try {
+
+		for ( const [ owner, name ] of newer ) delete owner[ name ];
+		nonBlockingLinks( gl );
+		gl.linkProgram( program );
+		run( () => gl.getProgramParameter( program, COMPLETION_STATUS_KHR ) );
+
+	} finally {
+
+		for ( const [ owner, name, descriptor ] of newer ) Object.defineProperty( owner, name, descriptor );
+		end();
+
+	}
+
+	assert.deepEqual( state.order, [ 'a' ] );
 
 } );
 

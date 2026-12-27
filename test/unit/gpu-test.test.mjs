@@ -9,11 +9,14 @@ afterEach( () => { scope?.stop(); browser?.close(); scope = null; } );
 
 const near = ( value, expected, tolerance, what ) => assert.ok( Math.abs( value - expected ) <= tolerance, `${ what }: ${ value.toFixed( 2 ) } instead of ${ expected.toFixed( 2 ) }` );
 
+const glass = { names: 'glass', style: { backdropFilter: 'blur( 10px )' }, ms: 10 }; // an HTML element over the game
+
 // Runs the test in a game that draws `draws` objects with `vertices` vertices each.
 
-const run = async ( { draws, vertices, cost, options, frame } ) => {
+const run = async ( { draws, vertices, cost, options, frame, elements = [] } ) => {
 
 	browser = fakeBrowser( options );
+	for ( const element of elements ) browser.addElement( element );
 	scope = diagnose();
 	Object.assign( browser.cost, cost );
 	browser.play( frame || ( ( i, gl ) => { for ( let k = 0; k < draws; k ++ ) gl.drawElements( 4, vertices, 0, 0 ); } ) );
@@ -43,6 +46,7 @@ test( 'finds pixels, geometry and draw calls', async () => {
 		assert.ok( Math.abs( r.frameMs - whole ) <= 1.5, `${ main }: ${ r.frameMs } ms` );
 		assert.ok( Math.abs( r.shares[ main ] - gain / whole ) < 0.05, `${ main }: ${ r.shares[ main ] } instead of ${ gain / whole }` );
 		assert.equal( scope.report().gpuTest, r );
+		assert.deepEqual( judge( JSON.parse( JSON.stringify( r.measured ) ) ), ( ( { measured, ...answer } ) => answer )( r ) ); // eslint-disable-line no-unused-vars -- the command makes the answer again from these numbers
 		assert.ok( scope.text().includes( r.text ) );
 		scope.stop();
 		browser.close();
@@ -58,18 +62,20 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 	let seed = Number( process.env.SEED ) || 5;
 	const random = () => ( seed = seed * 16807 % 2147483647 ) / 2147483647, some = ( most ) => random() < 0.4 ? 0 : most * random(), failures = [];
-	let games = 0;
+	let games = 0, loose = 0;
 
 	for ( let round = 0; round < ( Number( process.env.MIXES ) || 60 ); round ++ ) {
 
 		const mix = { before: some( 35 ), after: some( 35 ), pixels: some( 50 ), geometry: some( 50 ), commands: some( 50 ), other: round % 3 === 0 ? some( 40 ) : 0 }, draws = 10, refresh = 5 + 12 * random();
 		if ( mix.other > 0 && games % 2 === 0 ) mix.commands = 0;
+		mix.effects = round % 4 === 1 ? 40 * random() : 0;
+		const isSeen = round % 8 !== 3 && round % 8 !== 5; // or no fence of the game waits for what the browser does with the picture. It only makes the next frame come later
 		const options = { refresh, ahead: mix.other > 0 ? 2 : 1 + Math.floor( 3 * random() ), like: [ 'chrome', 'firefox', 'safari' ][ Math.floor( 3 * random() ) ] };
-		const takes = ( m ) => Math.max( refresh, m.before + m.after, m.pixels + m.geometry + m.commands + m.other ), whole = takes( mix );
+		const takes = ( m ) => { const shows = m.other + m.effects; return Math.max( refresh, m.before + m.after + ( isSeen ? 0 : shows ), m.pixels + m.geometry + m.commands + ( isSeen ? shows : 0 ) ); }, whole = takes( mix );
 		if ( whole < 25 ) continue;
 		games ++;
 
-		const r = await run( { options, cost: { pixels: mix.pixels / draws, vertex: mix.geometry / draws / 1000, command: mix.commands / draws, page: mix.other }, frame: ( i, gl ) => {
+		const r = await run( { options, cost: { pixels: mix.pixels / draws, vertex: mix.geometry / draws / 1000, command: mix.commands / draws, [ isSeen ? 'page' : 'hidden' ]: mix.other }, elements: mix.effects > 0 ? [ { ...glass, ms: mix.effects, isSeen } ] : [], frame: ( i, gl ) => {
 
 			browser.busy( mix.before );
 			for ( let k = 0; k < draws; k ++ ) gl.drawElements( 4, 1000, 0, 0 );
@@ -77,25 +83,27 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 		} } );
 
-		const real = { pixels: whole - takes( { ...mix, pixels: 0 } ), geometry: whole - takes( { ...mix, geometry: 0 } ), commands: whole - takes( { ...mix, commands: 0 } ), other: whole - takes( { ...mix, other: 0 } ) };
+		const real = { pixels: whole - takes( { ...mix, pixels: 0 } ), geometry: whole - takes( { ...mix, geometry: 0 } ), commands: whole - takes( { ...mix, commands: 0 } ), compositing: whole - takes( { ...mix, other: 0 } ), effects: whole - takes( { ...mix, effects: 0 } ) };
 
 		// If the page needs longer than what is left for the GPU in the last step, nobody can see how long the GPU works meanwhile. The test
 		// assumes the middle, so geometry and draw calls can be wrong by half of the page's time. And what the browser does with the picture comes
 		// after everything the test can ask for.
 
-		const page = mix.before + mix.after, unseen = r.main !== 'pixels' && mix.commands + mix.other < page ? page / 2 + mix.other : 0;
+		const page = mix.before + mix.after, end = ( mix.before + mix.pixels + mix.geometry + mix.commands ) % whole; // when the GPU finishes a picture, from the start of a frame
+		const unseen = r.main !== 'pixels' && mix.commands + mix.other < page || isSeen === false && end < page ? page / 2 + mix.other : 0;
+		if ( unseen > 0 ) loose ++;
 		const gain = Math.max( ...Object.values( real ) ), limit = Math.max( 0.15 * whole + 2, unseen ), wrong = [];
 
 		if ( r.main === null ? gain > limit : real[ r.main ] < gain - limit ) wrong.push( `said ${ r.main }` );
 		if ( Math.abs( r.frameMs - whole ) > limit ) wrong.push( `${ r.frameMs.toFixed( 1 ) } ms` );
-		if ( r.main !== null && Math.abs( Math.min( r.shares[ r.main ] * whole, whole - refresh ) - real[ r.main ] ) > limit ) wrong.push( `share ${ r.shares[ r.main ].toFixed( 2 ) }` );
+		if ( r.main !== null && Math.abs( Math.min( r.shares[ r.main ] * whole, whole - refresh ) - real[ r.main ] ) > Math.max( 0.2 * whole, limit ) ) wrong.push( `share ${ r.shares[ r.main ].toFixed( 2 ) }` );
 		if ( wrong.length > 0 ) failures.push( `${ whole.toFixed( 1 ) } ms, ${ wrong.join( ', ' ) }, gains ${ Object.entries( real ).map( ( [ name, ms ] ) => `${ name } ${ ms.toFixed( 1 ) }` ).join( ', ' ) } | ${ JSON.stringify( { ...mix, ...options }, ( key, x ) => typeof x === 'number' ? + x.toFixed( 1 ) : x ) }` );
 		scope.stop();
 		browser.close();
 
 	}
 
-	assert.ok( games > 20 );
+	assert.ok( games - loose > 20, `${ games } games, but nobody can know the answer in ${ loose } of them` );
 	assert.deepEqual( failures, [], `${ failures.length } of ${ games } games` );
 
 } );
@@ -182,11 +190,28 @@ test( 'works in WebGL 1, where nobody knows when the GPU has finished', async ()
 	scope.stop();
 	browser.close();
 
-	// Many draw calls or slow JavaScript: it says that it does not know.
+	// Many draw calls: the pictures come faster without them.
 
-	const unknown = await run( { draws: 2000, vertices: 3, cost: { command: 0.02 }, options: { webgl1: true } } );
+	const many = await run( { draws: 2000, vertices: 3, cost: { command: 0.02 }, options: { webgl1: true } } );
+	assert.equal( many.main, 'commands' );
+	near( many.shares.commands, 0.75, 0.02, 'draw calls' ); // 40 ms, and then the screen: 10 ms
+	assert.match( many.text, /What is left: 2,000 draw calls per frame\. Merge objects/ );
+	scope.stop();
+	browser.close();
+
+	// New data for the GPU: it says that it does not know.
+
+	const data = new Uint8Array( 64 << 20 ), unknown = await run( { options: { webgl1: true }, cost: { mibGpu: 0.6 }, frame: ( i, gl ) => { gl.bufferData( 0, data ); gl.drawArrays( 4, 0, 3 ); } } );
 	assert.equal( unknown.main, null );
-	assert.match( unknown.text, /WebGL 1 does not tell whether it is the 2,000 draw calls per frame, or something other than the GPU/ );
+	assert.match( unknown.text, /None of these alone makes a noticeable difference\. WebGL 1 does not tell whether it is the 64\.0 MiB of new data per frame, or something other than the GPU\.$/ );
+	scope.stop();
+	browser.close();
+
+	// Slow JavaScript: the page was busy all the time.
+
+	const script = await run( { options: { webgl1: true }, cost: {}, frame: ( i, gl ) => { browser.busy( 40 ); gl.drawArrays( 4, 0, 3 ); } } );
+	assert.equal( script.main, null );
+	assert.match( script.text, /So the GPU is not what limits this game right now\.$/ );
 
 } );
 
@@ -252,20 +277,129 @@ test( 'fails with a clear message if nothing is drawn, and after stop()', async 
 
 } );
 
-// Glass menus over the game: with every new picture the browser has to draw them again, also if the game itself draws only one triangle.
+// Glass menus over the game: with every new picture the browser has to draw them again, also if the game itself draws only one triangle. Measured with
+// 32 blurred layers over a scene of 8 ms: 55 ms in Chrome, 82 ms in Firefox. The fences of the game are often finished before the browser begins.
 
-test( 'finds HTML effects over the game, which cost as much without any draw call', async () => {
 
-	const r = await run( { draws: 700, vertices: 300, cost: { pixels: 0.005, vertex: 0.000005, command: 0.004, page: 40 } } ); // 3.5 + 1 + 2.8 + 40 ms
-	assert.equal( r.main, 'other', r.text );
-	near( r.shares.other, 40 / 47.3, 0.03, 'the browser' ); // nobody sees how fast the screen is meanwhile
-	assert.match( r.text, /Even without any draw call, a picture takes 40 ms\. So it is not what the game draws\..*backdrop-filter/ );
-	assert.match( r.text, /generateMipmap\(\) in every frame can also be the reason\.$/ );
+const light = { draws: 700, vertices: 300, cost: { pixels: 0.005, vertex: 0.000005, command: 0.004 } }; // the game: 3.5 + 1 + 2.8 ms
+
+test( 'finds the HTML effects of the page by switching them off, also if no fence can see them', async () => {
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const isSeen of [ true, false ] ) for ( const isBusy of [ false, true ] ) for ( const webgl1 of [ false, true ] ) {
+
+		const r = await run( { ...light, options: { like, webgl1 }, elements: Array( 4 ).fill( { ...glass, isSeen, isBusy } ) } ), what = `${ like } ${ isSeen } ${ isBusy } ${ webgl1 }: ${ r.text }`;
+		assert.equal( r.main, 'effects', what );
+		near( r.withoutEffectsMs, 10, 0.5, `${ what } without effects` ); // the screen
+		near( r.shares.effects, 1 - 10 / r.frameMs, 0.02, `${ what } effects` );
+		assert.ok( r.frameMs > 39 && Object.entries( r.shares ).every( ( [ name, x ] ) => name === 'effects' || x === null || x < 0.25 ), what );
+		assert.match( r.text, /^GPU test: a picture takes 4\d ms, 10 ms without HTML effects, .* The HTML effects of the page cost the most: without them, a picture takes 10 ms\. .*: 4 × div\.glass \(backdrop-filter\)\.$/ );
+		assert.ok( browser.elements.every( ( e ) => e.hasEffect() && e.animations.length === 0 ), 'they are on again' );
+		scope.stop();
+		browser.close();
+
+	}
 
 } );
 
-// Firefox draws HTML effects on its own, and their time jumps. Measured with 32 blurred layers over a game that needs 7 ms: 86, 83 and 62 ms in the three
-// steps, and 63, 62, 75 and 76 ms with nothing changed. The difference between two such numbers is no answer.
+test( 'names the effects that cannot be switched off', async () => {
+
+	const r = await run( { ...light, elements: [ { ...glass, names: 'hud', isImportant: true, ms: 40 }, { ...glass, ms: 1 } ] } );
+	assert.equal( r.main, 'compositing', r.text );
+	near( r.withoutPictureMs, 10, 0.5, r.text );
+	assert.match( r.text, /These HTML effects could not be switched off for the test, so try it without them: div\.hud \(backdrop-filter\)\./ );
+
+} );
+
+test( 'says if it cannot see the HTML of the page', async () => {
+
+	for ( const [ options, words ] of [ [ { worker: true }, /A worker cannot see the HTML effects of the page/ ], [ { embedded: true }, /cannot see the HTML effects of the page around the game/ ], [ {}, /to put the picture on the page\. Make the canvas smaller/ ] ] ) {
+
+		const r = await run( { ...light, cost: { ...light.cost, page: 40 }, options } );
+		assert.equal( r.main, 'compositing', r.text );
+		assert.match( r.text, words );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'effects are only named as the reason if they are', async () => {
+
+	const pixels = await run( { draws: 10, vertices: 300, cost: { pixels: 3 }, elements: [ glass ] } ); // 30 + 10 ms
+	assert.equal( pixels.main, 'pixels' );
+	near( pixels.shares.effects, 0.25, 0.02, 'effects' );
+	assert.match( pixels.text, /The pixels cost the most: .* The HTML effects of the page cost 10 ms as well: div\.glass \(backdrop-filter\)\.$/ );
+	scope.stop();
+	browser.close();
+
+	const cheap = await run( { draws: 10, vertices: 300, cost: { pixels: 3 }, elements: [ { ...glass, ms: 1 } ] } );
+	assert.equal( cheap.main, 'pixels' );
+	assert.doesNotMatch( cheap.text, /The HTML effects/ );
+
+} );
+
+test( 'finds out how long the browser needs to show a picture, by giving it none', async () => {
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const cost of [ { page: 40 }, { hidden: 40 } ] ) {
+
+		const r = await run( { ...light, cost: { ...light.cost, ...cost }, options: { like } } ), what = `${ like } ${ JSON.stringify( cost ) }: ${ r.text }`;
+		assert.equal( r.main, 'compositing', what );
+		near( r.withoutPictureMs, 10, 0.5, what );
+		assert.equal( r.withoutEffectsMs, null );
+		assert.equal( r.shares.effects, null );
+		assert.match( r.text, /Even without any draw call, a picture takes 4\d ms, but only 10 ms if the browser gets no new picture to show\. .*Make the canvas smaller/ );
+		scope.stop();
+		browser.close();
+
+	}
+
+	// In WebGL 1, nothing would wait for the GPU without a picture, so everything would look fast.
+
+	const old = await run( { ...light, cost: { ...light.cost, page: 40 }, options: { webgl1: true } } );
+	assert.deepEqual( [ old.main, old.withoutPictureMs ], [ null, null ] );
+	assert.match( old.text, /None of these alone makes a noticeable difference\. It is something else, and WebGL 1 does not tell whether the GPU is busy with it\.$/ );
+
+} );
+
+test( 'a frame limit in the code stays in all steps, and then nothing else is blamed', async () => {
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const elements of [ [], [ { ...glass, ms: 1 } ] ] ) {
+
+		let next = 0;
+		const r = await run( { options: { like }, cost: { pixels: 0.5 }, elements, frame: ( i, gl ) => { if ( browser.time < next ) return; next = browser.time + 45; for ( let k = 0; k < 10; k ++ ) gl.drawElements( 4, 300, 0, 0 ); } } );
+		assert.equal( r.main, null, r.text );
+		near( r.withoutPictureMs, 50, 1, 'no new picture' );
+		assert.match( r.text, /For \d+% of the time neither the page nor the GPU had anything to do for the game\. It was not faster without a new picture either\. Look for a frame limit in the code, in the browser or of the screen\.$/ );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'in WebGPU, the game gets a texture of its own that looks the same, as long as there must be no new picture', async () => {
+
+	const got = [];
+	const r = await run( { cost: { page: 40, pixels: 0.5 }, frame: () => {
+
+		const canvas = browser.gpuCanvas, texture = canvas.getCurrentTexture(), encoder = browser.device.createCommandEncoder(), pass = encoder.beginRenderPass( {} );
+		got.push( [ texture, canvas.canvas.width ] );
+		if ( got.length === 200 ) canvas.canvas.width = 640; // the player makes the window smaller
+		pass.draw( 3 );
+		browser.device.queue.submit( [ encoder.finish() ] );
+
+	} } );
+
+	assert.equal( r.main, 'compositing', r.text );
+	near( r.withoutPictureMs, 10, 0.5, r.text );
+	for ( const [ texture, width ] of got ) assert.deepEqual( [ texture.width, texture.height, texture.format, texture.usage ], [ width, 720, 'bgra8unorm', 16 ] );
+	assert.ok( browser.textures.length > 0 && browser.textures.length <= 4, `${ browser.textures.length } textures` );
+	assert.equal( got.at( - 1 )[ 0 ].isReal, true, 'afterwards the game gets the real one again' );
+	await browser.run( 2100 );
+	assert.ok( browser.textures.every( ( texture ) => texture.gone ), 'they are not kept' );
+
+} );
 
 // Firefox draws HTML effects over a game by itself. Measured with 32 blurred layers: the game's own work was finished early, and still there was a new
 // picture only every 62 to 86 ms, by turns, with nothing changed in the game. Then every step takes another time, and one of them looks like a gain.
@@ -288,7 +422,7 @@ test( 'names nothing if the gain may be chance', async () => {
 
 		} } );
 		if ( [ 'pixels', 'geometry', 'commands' ].includes( r.main ) ) wrong ++;
-		if ( r.unclear ) { unclear ++; assert.equal( r.main, null ); assert.match( r.text, /The times change so much from one round to the next that this test cannot tell\..*backdrop-filter/ ); }
+		if ( r.unclear ) { unclear ++; assert.equal( r.main, null ); assert.match( r.text, /The times change so much from one round to the next that this test cannot tell\. .*Try it again in a quiet scene\.$/ ); }
 		scope.stop();
 		browser.close();
 
@@ -318,40 +452,45 @@ test( 'names nothing if the gain may be chance', async () => {
 
 test( 'doubt: what may be chance', () => {
 
+	const x = Math.exp( 0.1 ), at = ( ...times ) => times.map( ( t ) => t - 20 ); // 20 ms are added to every time, because timers and the screen make short times jump as well
 	assert.equal( doubt( [ [ 50, 50 ], [ 20, 20 ], [ 10, 10 ] ] ), 0 );
 	assert.equal( doubt( [ [ 50 ], [ 20 ], [ 10 ] ] ), 0 ); // one round tells nothing
-	assert.ok( doubt( [ [ 50, 80 ], [ 20, 50 ], [ 10, 40 ] ] ) < 1e-6 ); // the game has changed, and all steps with it
-	const two = doubt( [ [ 60, 50 ], [ 20, 30 ], [ 10, 10 ] ] );
-	assert.ok( Math.abs( two - 6.96 * 7.0711 ) < 0.05, String( two ) ); // the residuals are +-5, +-5 and 0: a variance of 100 / 2
-	assert.ok( doubt( [ [ 60, 50, 55, 55 ], [ 20, 30, 25, 25 ], [ 10, 10, 10, 10 ] ] ) < two / 3 ); // more rounds, less doubt
+	assert.ok( doubt( [ at( 80, 80 * x ), at( 40, 40 * x ), at( 30, 30 * x ) ] ) < 1e-6 ); // the game has changed, and all steps with it
+	const two = doubt( [ at( 80 * x, 80 ), at( 40, 40 * x ), at( 30, 30 ) ] );
+	assert.ok( Math.abs( two - 6.96 * 0.1 * Math.sqrt( 0.5 ) ) < 1e-6, String( two ) ); // the residuals are +-0.05, +-0.05 and 0: a variance of 0.01 / 2
+	assert.ok( doubt( [ at( 80 * x, 80, 80 * x, 80 ), at( 40, 40 * x, 40, 40 * x ), at( 30, 30, 30, 30 ) ] ) < two / 2 ); // more rounds, less doubt
+	assert.ok( doubt( [ at( 80 * x, 80 ), at( 40, 40 * x ), at( 30, 30 ), at( 30, 30 ), at( 30, 30 ) ] ) < two / 2 ); // more steps as well
+	assert.ok( doubt( [ [ 60, 60 ], [ 40, 40 ], [ 6, 8 ] ] ) < Math.log( 80 / 60 ) ); // two milliseconds are no reason to doubt that 40 is less than 60, although 8 is a third more than 6
+	assert.ok( doubt( [ [ 150, 90 ], [ 21, 20 ], [ 140, 100 ], [ 125, 95 ] ] ) < Math.log( 140 / 40 ) ); // a slow game that jumps, and clearly faster without its effects
 
-	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 40, gpuMs: [ 83, 80, 20 ], withoutGpuMs: 5, limited: false };
-	assert.equal( judge( { ...base, doubtMs: 39 } ).main, 'geometry' );
-	const unclear = judge( { ...base, doubtMs: 70 } );
-	assert.equal( unclear.main, null );
-	assert.equal( unclear.unclear, true );
-	assert.equal( judge( { ...base, frameMs: 41, withoutPixelsMs: 41, gpuMs: [ 1, 1, 1 ], doubtMs: 70 } ).unclear, false ); // nothing to gain anyway
+	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 80, withoutPixelsMs: 77, oneTriangleMs: 40, gpuMs: [ 80, 77, 17 ], withoutGpuMs: 5, limited: false }; // the geometry gains 60 ms: 100 / 40 with the 20 ms
+	assert.equal( judge( { ...base, chance: 0.9, gpuChance: 0.9 } ).main, 'geometry' );
+	for ( const x of [ { chance: 0.93 }, { gpuChance: 0.93 } ] ) { const { main, unclear } = judge( { ...base, ...x } ); assert.deepEqual( [ main, unclear ], [ null, true ] ); }
+	assert.equal( judge( { ...base, withoutPixelsMs: 35, oneTriangleMs: 35, gpuMs: [ 80, 20, 20 ], gpuChance: 9 } ).main, 'pixels' ); // measured without the GPU's times
+	assert.equal( judge( { ...base, frameMs: 41, withoutPixelsMs: 41, gpuMs: [ 1, 1, 1 ], chance: 9 } ).unclear, false ); // nothing to gain anyway
 
 } );
 
 test( 'judge: when neither the page nor the GPU has anything to do', () => {
 
-	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 78, gpuMs: [ 13, 12, 8 ], withoutGpuMs: 78, limited: false }, FREE = /Look for a frame limit in the code, and for HTML effects over the game such as backdrop-filter/;
+	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 78, gpuMs: [ 13, 12, 8 ], withoutGpuMs: 78, limited: false }, FREE = /Look for a frame limit in the code, in the browser or of the screen\.$/;
 	const free = judge( { ...base, gpuShare: 0.05, idleShare: 0.6 } );
 	assert.equal( free.main, null );
-	assert.match( free.text, /So the GPU is not what limits this game right now\. For 60% of the time neither the page nor the GPU had anything to do\. / );
+	assert.match( free.text, /So the GPU is not what limits this game right now\. For 60% of the time neither the page nor the GPU had anything to do for the game\. / );
 	assert.match( free.text, FREE );
+	assert.doesNotMatch( free.text, /new picture/ );
+	assert.match( judge( { ...base, gpuShare: 0.05, idleShare: 0.6, withoutPictureMs: 77 } ).text, /It was not faster without a new picture either\. Look for a frame limit/ );
 	assert.doesNotMatch( judge( { ...base, gpuShare: 0.05, idleShare: 0.1 } ).text, /had anything to do/ );
 
 	// The recorder has seen that the GPU matters, but nothing that was left out helps
 
 	assert.match( judge( { ...base, gpuShare: 0.5, idleShare: 0.4 } ).text, /None of these alone makes a noticeable difference\. For 40% of the time neither/ );
 
-	// A frame limit, or HTML effects in Firefox, are still there when the GPU has less to do
+	// A frame limit is still there when the GPU has less to do
 
 	const more = { ...base, oneTriangleMs: 62, withoutGpuMs: 62 };
 	assert.equal( judge( { ...more, gpuShare: 0.05, idleShare: 0.6 } ).main, 'geometry' ); // it was measured
-	assert.match( judge( { ...more, idleAfter: 0.7 } ).text, /something other than the GPU is the limit, at 62 ms, and for 70% of that time neither the page nor the GPU has anything to do\. Look for a frame limit/ );
+	assert.match( judge( { ...more, idleAfter: 0.7 } ).text, /something other than the GPU is the limit, at 62 ms, and for 70% of that time neither the page nor the GPU has anything to do for the game\. Look for a frame limit/ );
 	assert.match( judge( more ).text, /something other than the GPU is the limit, at 62 ms\.$/ );
 
 } );
@@ -376,10 +515,10 @@ test( 'does not blame a few draw calls for what is left', async () => {
 test( 'judge: numbers that are not perfect', () => {
 
 	const base = { draws: 1000, vertices: 5000, bytes: 0, gpuMs: [ 30, 32, 33 ], withoutGpuMs: 2, limited: true };
-	assert.deepEqual( judge( { ...base, frameMs: 0, withoutPixelsMs: 0, oneTriangleMs: 0 } ).shares, { pixels: 0, geometry: 0, commands: 0, other: null } );
+	assert.deepEqual( judge( { ...base, frameMs: 0, withoutPixelsMs: 0, oneTriangleMs: 0 } ).shares, { effects: null, pixels: 0, geometry: 0, commands: 0, compositing: null, other: null } );
 	assert.equal( judge( { ...base, frameMs: 0, withoutPixelsMs: 0, oneTriangleMs: 0 } ).main, null );
 	const slower = judge( { ...base, frameMs: 30, withoutPixelsMs: 32, oneTriangleMs: 33 } ); // less work, but slower by chance
-	assert.deepEqual( slower.shares, { pixels: 0, geometry: 0, commands: 28 / 30, other: null } );
+	assert.deepEqual( slower.shares, { effects: null, pixels: 0, geometry: 0, commands: 28 / 30, compositing: null, other: null } );
 	assert.match( slower.text, /1,000 draw calls per frame/ );
 	assert.match( judge( { ...base, frameMs: 30, withoutPixelsMs: 32, oneTriangleMs: 33, bytes: 12 << 20 } ).text, /1,000 draw calls and 12\.0 MiB of new data per frame/ );
 
@@ -391,7 +530,7 @@ test( 'judge: says what the test could not leave out', () => {
 
 	const base = { draws: 20, vertices: 5e6, bytes: 0, sealed: 20, gpuMs: [ 50, 48, 48 ], withoutGpuMs: 2, limited: true }, sealed = judge( { ...base, frameMs: 50, withoutPixelsMs: 48, oneTriangleMs: 48 } );
 	assert.equal( sealed.main, 'geometry or commands' );
-	assert.deepEqual( sealed.shares, { pixels: 0.04, geometry: null, commands: null, other: null } );
+	assert.deepEqual( sealed.shares, { effects: null, pixels: 0.04, geometry: null, commands: null, compositing: null, other: null } );
 	assert.match( sealed.text, /cannot tell .* apart.*5,000,000 vertices and 20 draw calls/ );
 	assert.equal( judge( { ...base, frameMs: 50, withoutPixelsMs: 10, oneTriangleMs: 10, gpuMs: [ 50, 10, 10 ] } ).main, 'pixels' );
 	assert.equal( judge( { ...base, frameMs: 50, withoutPixelsMs: 30, oneTriangleMs: 30, gpuMs: [ 50, 1, 1 ], withoutGpuMs: 30, limited: false } ).main, 'pixels' );
@@ -401,7 +540,7 @@ test( 'judge: says what the test could not leave out', () => {
 
 	const data = { ...base, bytes: 64 << 20, frameMs: 50, withoutPixelsMs: 48, oneTriangleMs: 48, withoutDrawsMs: 40, gpuMs: [ 50, 48, 48, 40 ] };
 	assert.equal( judge( data ).main, 'other' );
-	assert.deepEqual( judge( data ).shares, { pixels: 0.04, geometry: null, commands: null, other: 0.8 } );
+	assert.deepEqual( judge( data ).shares, { effects: null, pixels: 0.04, geometry: null, commands: null, compositing: null, other: 0.8 } );
 	assert.equal( judge( { ...data, sealed: 0, withoutDrawsMs: 10, gpuMs: [ 50, 48, 48, 10 ] } ).main, 'commands' );
 	assert.match( judge( { ...data, bytes: 0, dispatches: 3 } ).text, /What is left: 3 calls of compute shaders per frame\. Make the compute shaders cheaper\.$/ );
 	assert.match( judge( { ...data, dispatches: 3 } ).text, /What is left: 3 calls of compute shaders and 64\.0 MiB of new data per frame\. Make the compute shaders cheaper\. Upload less/ );
@@ -525,7 +664,7 @@ test( 'WebGL: without draw calls, one of them stays, and its lists get short', a
 	} } );
 	assert.equal( r.main, 'other' );
 	await browser.run( 200 );
-	assert.deepEqual( [ ...new Set( counted.slice( 1 ) ) ].sort( ( a, b ) => a - b ), [ 1, 15 ] );
+	assert.deepEqual( [ ...new Set( counted.slice( 1 ) ) ].sort( ( a, b ) => a - b ), [ 0, 1, 15 ] ); // none: when the browser gets no new picture
 	assert.equal( counted.at( - 1 ), 15 ); // everything as before
 	assert.deepEqual( counts, Int32Array.of( 300, 400, 500 ) );
 

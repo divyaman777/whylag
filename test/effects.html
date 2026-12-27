@@ -167,6 +167,7 @@ for ( const mix of mixes ) {
 
 }
 
+const { gpu } = scope.report();
 scope.stop();
-await finish( { load, out } );
+await finish( { gpu, load, out } );
 </script>

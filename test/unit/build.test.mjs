@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { bundle } from '../../bin/build.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
 
-test( 'dist/stutterscope.js belongs to this source code (if not: npm run build)', () => {
+test( 'dist/stutterscope.js belongs to this source code (if not: npm run dist)', () => {
 
 	assert.equal( fs.readFileSync( new URL( '../../dist/stutterscope.js', import.meta.url ), 'utf8' ).replaceAll( '\r\n', '\n' ), bundle() );
 

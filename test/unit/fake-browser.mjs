@@ -26,6 +26,8 @@
 //             happens four times in a row, there are new pictures only at every second, third, ... refresh, so that the GPU can keep up
 //   eager     if the next frame is late already, it comes before everything that was ordered after the last frame function (Chrome with a busy
 //             page)
+//   holds     after a picture with at least so many commands, the page stands still after the frame function until the next one may begin (Firefox,
+//             measured in a Unity game with 60,000 draw calls)
 //   embedded  the page is part of another one. `browser.scroll( isVisible )` is what its observer is told
 //
 // The graphics process and the GPU work side by side. The first one builds shaders and, in WebGPU, copies new data, while the GPU draws older
@@ -33,15 +35,16 @@
 
 const flush = () => new Promise( setImmediate.bind( globalThis ) ); // runs all microtasks, also those that queue new ones
 
-export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, left = 1, embedded = false, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, lead = Infinity, clock = 0, nested = 0, steps = false, silent = like === 'chrome' } = {} ) {
+export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, left = 1, embedded = false, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, lead = Infinity, clock = 0, nested = 0, steps = false, holds = Infinity, silent = like === 'chrome' } = {} ) {
 
 	const b = {
 		time: 1000, gpuFree: 0, refresh, truth: { shader: 0, read: 0, upload: 0, script: 0, gpu: 0, idle: 0, outside: 0 },
-		cost: { command: 0, vertex: 0, pixels: 0, build: 0, mib: 0, mibGpu: 0, mibAgain: 0, again: 0, trip: 0, firstDraw: 0, page: 0, layout: 0 }, // milliseconds per draw call, per vertex, per draw that fills the screen, per shader, per MiB for the page, for the GPU and for the graphics process (WebGPU; in WebGL: `again` times as long as the page), per question, for the first draw with a new shader (Metal and Direct3D finish it there), for the GPU to put a picture on the page, and for the layout of the page after the frame functions
-		errors: [], calls: [], shown: 0, fences: { made: 0, open: 0 } // shown: how many pictures the player has seen
+		cost: { command: 0, vertex: 0, pixels: 0, build: 0, mib: 0, mibGpu: 0, mibAgain: 0, again: 0, trip: 0, firstDraw: 0, page: 0, hidden: 0, layout: 0 }, // milliseconds per draw call, per vertex, per draw that fills the screen, per shader, per MiB for the page, for the GPU and for the graphics process (WebGPU; in WebGL: `again` times as long as the page), per question, for the first draw with a new shader (Metal and Direct3D finish it there), for the GPU to put a picture on the page, for the same if no fence of the game notices it, and for the layout of the page after the frame functions
+		errors: [], calls: [], textures: [], elements: [], shown: 0, fences: { made: 0, open: 0 } // shown: how many pictures the player has seen
 	};
 
-	let where = 'outside', submitted = false, tasks = [], frames = new Map(), ids = 0, lastFrame = 0, ends = [], drew = false, queue = [ 0 ], border = 0, prepared = 0, preparing = 0, level = 0, pictures = [], answers = 0; // level: how many timers have started each other. prepared: when the graphics process has copied and built everything
+	let where = 'outside', submitted = false, tasks = [], frames = new Map(), ids = 0, lastFrame = 0, ends = [], drew = false, queue = [ 0 ], border = 0, prepared = 0, preparing = 0, level = 0, pictures = [], answers = 0, showing = 0, asks = false; // showing: until when the browser itself is busy with the last picture. asks: whether the game uses getCurrentTexture().
+	// level: how many timers have started each other. prepared: when the graphics process has copied and built everything
 
 	const post = ( kind, time, callback, ...args ) => { const task = { kind, id: ++ ids, time, callback, args, queue: kind === 'timer' || ( kind === 'news' && like === 'chrome' ) ? 'timer' : 'message' }; tasks.push( task ); return task; };
 	const pick = () => ( first !== 'order' && tasks.find( ( t ) => t.time <= b.time && t.queue === first ) ) || tasks[ 0 ];
@@ -125,7 +128,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 			tasks.sort( ( x, y ) => x.time - y.time || x.id - y.id );
 			const task = tasks[ 0 ]?.time ?? Infinity;
 			const gate = ends.length > ahead ? ends[ ends.length - 1 - ahead ] : 0; // too many pictures are still waiting for the GPU
-			const frame = frames.size > 0 ? Math.max( lastFrame + every * b.refresh, gate ) : Infinity;
+			const frame = frames.size > 0 ? Math.max( lastFrame + every * b.refresh, gate, showing ) : Infinity;
 			const event = Math.max( b.time, Math.min( task, frame ) );
 			if ( event > end ) { jump( end ); return; }
 			jump( event );
@@ -138,10 +141,11 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 				frames = new Map( list );
 				for ( const [ id, callback ] of list ) if ( frames.delete( id ) ) await call( 'script', callback, stamp );
 				b.busy( b.cost.layout, 'outside' );
+				if ( queue.at( - 1 ) >= holds ) waitUntil( ends.at( - ahead ) ?? 0, 'gpu' );
 				if ( submitted && like === 'safari' ) waitUntil( prepared, 'gpu' );
 				if ( submitted && steps ) present();
 				submitted = false;
-				if ( drew ) { drew = false; b.shown ++; if ( b.cost.page > 0 ) gpu( b.cost.page ); ends.push( b.gpuFree ); queue.push( 0 ); if ( ends.length > 20 ) ends.shift(); if ( queue.length > 10 ) queue.shift(); } // also what was drawn before this refresh. Only the last picture is seen
+				if ( drew || b.elements.some( ( e ) => e.isBusy && e.hasEffect() ) ) { drew = false; b.shown ++; const page = effects( true ); if ( page > 0 ) gpu( page ); showing = b.time + effects( false ); ends.push( b.gpuFree ); queue.push( 0 ); if ( ends.length > 20 ) ends.shift(); if ( queue.length > 10 ) queue.shift(); } // also what was drawn before this refresh. Only the last picture is seen
 				border = ids;
 
 			} else {
@@ -159,8 +163,34 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	// Browser functions
 
-	const page = Object.assign( new EventTarget(), { visibilityState: 'visible', documentElement: {} } );
+	const page = Object.assign( new EventTarget(), { visibilityState: 'visible', documentElement: {}, querySelectorAll: () => b.elements } );
 	b.show = ( visible ) => { page.visibilityState = visible ? 'visible' : 'hidden'; page.dispatchEvent( new Event( 'visibilitychange' ) ); };
+
+	// An HTML element over the game. If it has an effect such as backdrop-filter, the browser draws it again for every new picture. That takes `ms`, and the
+	// fences of the game see it (`isSeen`) or not. `isBusy`: the element itself changes in every frame, also if the game does not draw.
+	// `isImportant`: its styles win over animations.
+
+	const plain = { content: 'normal', backdropFilter: 'none', filter: 'none', mixBlendMode: 'normal' };
+
+	class Element {
+
+		constructor( { tag = 'div', id = '', names = '', style = {}, pseudo = {}, box = [ 0, 0, 1280, 720 ], isVisible = true, ms = 0, isSeen = true, isBusy = false, isImportant = false, inside = null } ) {
+
+			Object.assign( this, { localName: tag, id, names, style, pseudo, box, isVisible, ms, isSeen, isBusy, isImportant, animations: [], shadowRoot: inside && { querySelectorAll: () => inside } } );
+
+		}
+
+		getAttribute( name ) { return name === 'class' ? this.names || null : null; }
+		getBoundingClientRect() { const [ left, top, width, height ] = this.box; return { left, top, right: left + width, bottom: top + height }; }
+		checkVisibility() { return this.isVisible; }
+		animate( [ frame ], { pseudoElement = null } ) { const animation = { frame, pseudoElement, isPaused: false, pause() { this.isPaused = true; }, cancel: () => { this.animations = this.animations.filter( ( a ) => a !== animation ); } }; this.animations.push( animation ); return animation; }
+		look( pseudo = null ) { return { ...plain, ...( pseudo === null ? this.style : this.pseudo[ pseudo ] ), ...( this.isImportant ? null : this.animations.filter( ( a ) => a.isPaused && a.pseudoElement === pseudo ).at( - 1 )?.frame ) }; }
+		hasEffect() { return [ null, '::before', '::after' ].some( ( pseudo ) => [ 'backdropFilter', 'filter', 'mixBlendMode' ].some( ( key ) => this.look( pseudo )[ key ] !== plain[ key ] ) ); }
+
+	}
+
+	const effects = ( isSeen ) => b.elements.filter( ( e ) => e.isSeen === isSeen && e.hasEffect() ).reduce( ( sum, e ) => sum + e.ms, b.cost[ isSeen ? 'page' : 'hidden' ] ); // milliseconds
+	b.addElement = ( options ) => { const element = new Element( options ); b.elements.push( element ); return element; };
 
 	class Context {
 
@@ -256,7 +286,9 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 		submit( list ) {
 
-			if ( list.length > 0 ) { const ms = list[ 0 ].ms ?? b.cost.pixels; drew = submitted = true; longest = Math.max( longest, ms ); gpu( ms ); pictures.push( b.gpuFree ); } // a test that does not care about passes submits [ {} ]
+			// A game that asks for the picture of the canvas shows a new one only then.
+
+			if ( list.length > 0 ) { const ms = list[ 0 ].ms ?? b.cost.pixels; submitted = true; drew = drew || asks === false; longest = Math.max( longest, ms ); gpu( ms ); pictures.push( b.gpuFree ); } // a test that does not care about passes submits [ {} ]
 			if ( sleepy ) for ( const task of tasks ) if ( task.done <= b.time ) task.time = Math.min( task.time, b.time + 1 );
 
 		}
@@ -316,7 +348,15 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 		createRenderPipeline() { prepare( b.cost.build ); return {}; }
 		createRenderPipelineAsync() { const ready = like === 'firefox' ? prepare( b.cost.build ) : b.time + b.cost.build; return new Promise( ( resolve ) => post( 'news', ready, resolve, {} ) ); }
 		createShaderModule() { return {}; }
+		createTexture( { size: [ width, height ], format, usage } ) { b.textures.push( { width, height, format, usage, device: this, gone: false, destroy() { this.gone = true; } } ); return b.textures.at( - 1 ); }
 		createBuffer( descriptor ) { return new GPUBuffer( descriptor ); }
+
+	}
+
+	class GPUCanvasContext {
+
+		getCurrentTexture() { asks = drew = true; return { width: this.canvas.width, height: this.canvas.height, format: 'bgra8unorm', usage: 16, isReal: true }; }
+		getConfiguration() { return { device: b.device, format: 'bgra8unorm', viewFormats: [] }; }
 
 	}
 
@@ -363,10 +403,10 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 			disconnect() { observers.delete( this ); }
 
 		},
-		document: worker ? undefined : page,
+		document: worker ? undefined : page, innerWidth: 1280, innerHeight: 720, getComputedStyle: ( element, pseudo ) => element.look( pseudo ),
 		WebGLRenderingContext: Context,
 		WebGL2RenderingContext: webgl1 ? undefined : Context2,
-		GPUDevice, GPUQueue, GPUBuffer, GPUCommandEncoder, GPURenderPassEncoder, CanvasRenderingContext2D, HTMLCanvasElement,
+		GPUDevice, GPUQueue, GPUBuffer, GPUCommandEncoder, GPURenderPassEncoder, GPUCanvasContext, CanvasRenderingContext2D, HTMLCanvasElement,
 		navigator: { userAgent: { chrome: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36', firefox: `Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/${ sleepy ? 161 : 165 }.0`, safari: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15' }[ sleepy ? 'firefox' : like ] }
 	};
 
@@ -376,6 +416,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	b.context = webgl1 ? new Context() : new Context2();
 	b.context.canvas = new HTMLCanvasElement();
 	b.device = new GPUDevice();
+	b.gpuCanvas = Object.assign( new GPUCanvasContext(), { canvas: { width: 1280, height: 720 } } );
 	b.native = globals;
 	b.close = () => { for ( const [ name, descriptor ] of Object.entries( before ) ) if ( descriptor ) Object.defineProperty( globalThis, name, descriptor ); else delete globalThis[ name ]; };
 

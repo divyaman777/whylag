@@ -99,7 +99,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	let known = 0, planned = 0, chain = 0; // until when it is clear whether the GPU was at work; when the next beat should come, and which row of beats is the last one
 	const open = []; // times before that for which it is not clear yet, see working()
 	const plans = [], asking = []; // when the last beats should have come; pieces of work for which the answer is on its way, see askNow()
-	let calls = 0, lastDraw = 0, insideThen = 0, shortest = Infinity, crowd = 0, watched = 0, tries = 0; // see drew()
+	let calls = 0, lastDraw = 0, inside = 0, insideThen = 0, shortest = Infinity, crowd = 0, watched = 0, tries = 0, isDrawing = false; // see drew()
 	let copyStart = 0, copyFrom = 0, copyUntil = 0; // see copyAgain(): when the graphics process began to copy, until when this is counted already, when it will be ready
 
 	// For questions: who has nothing to do since the last one: nobody (0), the graphics process, or the GPU as well. A point in time, how many
@@ -113,11 +113,11 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//
 	//   The page      callback: length of the frame function. inside: the part of it that was measured in browser functions. held: how long nothing
 	//                 else could run directly after it.
-	//   Waiting       waited: the page had nothing to do, the GPU had. idle: both had nothing to do. readWait, uploadWait, pauses, stood: time in
-	//                 which the browser may have kept the page waiting for the GPU inside questions, inside uploads, between draw calls and
-	//                 directly after the frame function. Only Safari does the last one, in WebGPU. In the others it is work of the page or the
-	//                 browser, see held. pause: the longest of the pauses. stopped: the longest time inside a single draw call or upload.
-	//                 stops: see findStops().
+	//   Waiting       waited: the page had nothing to do, the GPU had. idle: both had nothing to do. readWait, uploadWait, pauses, strayPauses,
+	//                 stood: time in which the browser may have kept the page waiting for the GPU inside questions, inside uploads, between draw
+	//                 calls, the same outside the frame function, and directly after the frame function. Safari always does the last one in WebGPU,
+	//                 for the others see held. pause: the longest of the pauses. stopped: the longest time inside a single draw call or upload.
+	//                 stops, strayStops, heldStops: which part of pauses, strayPauses and held was such a wait, see findStops().
 	//   The GPU       busy: how long it was at work for certain, see working(). behind: it still had older work after the frame function. older: how
 	//                 many older frames, only in Chrome. marked: the browser will tell when it has finished this frame, which was ordered at `sent`.
 	//                 end: when it had. lag: how long that took. exact: the page was idle then, so the time is right. finished: how many frames
@@ -131,7 +131,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//   This tool     hidden: not to be counted. test: from testGpu(). old: from before the last reset(). building, sending, stalled, blocked,
 	//                 drawing, mixed, single: see findExtras().
 
-	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, pause: 0, stopped: 0, stops: 0, held: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
+	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, stopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
 		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false } );
 
 	// Pipelines that are being built while the page goes on. Firefox and Safari build them one after the other with drawing, so one is enough to
@@ -186,7 +186,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	// Measuring
 
-	const book = ( ms ) => { if ( inCallback ) frame.inside += ms; else elsewhere += ms; };
+	const book = ( ms ) => { inside += ms; if ( inCallback ) frame.inside += ms; else elsewhere += ms; };
 
 	const add = ( part, start, name ) => {
 
@@ -337,6 +337,13 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	// draw calls are timed for some frames (`watched` > 0). When that has found one, there is a rest (`watched` < 0). There is a longer one if nothing was
 	// found in many frames (`tries`): then it is JavaScript, or the browser always stops at another kind of call.
 
+	const beginDrawing = () => {
+
+		lastDraw = 0;
+		crowd = waiting.length === 0 ? - Infinity : waiting.reduce( ( sum, entry ) => sum + entry.frame.draws, 0 ); // the browser stops the page only while the GPU is behind
+
+	};
+
 	const drew = ( target, draws, vertices ) => {
 
 		if ( target !== undefined ) work( target );
@@ -344,20 +351,29 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		frame.draws += draws;
 		if ( draws > 0 ) frame.orders ++;
 		frame.vertices += vertices || 0;
-		if ( inCallback === false ) { frame.strays ++; return; }
+
+		if ( inCallback === false ) {
+
+			// A timer for example. The microtask comes when it is over, and the time until the next one is no pause.
+
+			frame.strays ++;
+			if ( isDrawing === false ) { isDrawing = true; beginDrawing(); soon.call( root, () => { isDrawing = false; } ); }
+
+		}
+
 		if ( ( ++ calls & 15 ) !== 0 && lastDraw > 0 ) return;
 
-		const t = now(), gap = t - lastDraw - frame.inside + insideThen;
+		const t = now(), gap = t - lastDraw - inside + insideThen;
 
 		if ( lastDraw > 0 ) {
 
-			if ( gap > PAUSE && gap > 4 * shortest && crowd + frame.draws >= CROWD ) { frame.pauses += gap; frame.pause = Math.max( frame.pause, gap ); if ( watched >= 0 ) watched = WATCH; }
+			if ( gap > PAUSE && gap > 4 * shortest && crowd + frame.draws >= CROWD ) { frame[ inCallback ? 'pauses' : 'strayPauses' ] += gap; frame.pause = Math.max( frame.pause, gap ); if ( watched >= 0 ) watched = WATCH; }
 			shortest = Math.min( shortest, gap );
 
 		}
 
 		lastDraw = t;
-		insideThen = frame.inside;
+		insideThen = inside;
 		from( t );
 
 	};
@@ -799,7 +815,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		working( waiting[ 0 ].start, until );
 		if ( waiting[ 0 ].frame.t >= f.t ) return;
 		f.behind = true;
-		if ( kind === 'chrome' ) f.older = new Set( waiting.filter( ( entry ) => entry.frame.t < f.t ).map( ( entry ) => entry.frame ) ).size; // Safari tells it up to five frames late while the page is busy
+		if ( kind === 'chrome' ) f.older = Math.max( f.older, new Set( waiting.filter( ( entry ) => entry.frame.t < f.t ).map( ( entry ) => entry.frame ) ).size ); // Safari tells it up to five frames late while the page is busy
 
 	};
 
@@ -808,7 +824,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	// carry the number of their round.
 
 	const post = ( kind, itsRound ) => channel.port2.postMessage( [ kind, itsRound ] );
-	const ask = () => { post( 0, ++ round ); later.call( root, look, 0, 0, round ); };
+	const ask = () => { due = 0; post( 0, ++ round ); later.call( root, look, 0, 0, round ); };
 
 	const askNow = ( t ) => {
 
@@ -913,9 +929,9 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	const next = ( time ) => {
 
 		mark(); // work outside requestAnimationFrame
-		const t = now();
-		rest( t );
-		due = beats = 0;
+		const t = now(), late = rest( t );
+		beats = 0;
+		if ( late ) { ask(); askNow( t ); } // a longer piece of work right before this frame
 		change( t );
 		if ( frames.length > 1.2 * KEEP ) frames = frames.slice( - KEEP );
 		lastTime = time;
@@ -937,8 +953,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 			if ( isNext( time ) ) next( time ); else rest( now() );
 			inCallback = true;
 			callbackStart = now();
-			lastDraw = 0;
-			crowd = waiting.length === 0 ? - Infinity : waiting.reduce( ( sum, entry ) => sum + entry.frame.draws, 0 ); // the browser stops the page only while the GPU is behind
+			beginDrawing();
 			if ( askedFor !== frame ) { askedFor = frame; ask(); } // nothing else can come between the frame functions of one frame
 
 		} );
@@ -1080,7 +1095,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		const t = now();
 		if ( inCallback ) frame.callback += t - Math.max( callbackStart, frame.t ); else rest( t );
 		change( t );
-		lastDraw = insideThen = 0;
+		lastDraw = 0;
 		earlier = lastMarked( frames, frames.length - LEAD ) ?? earlier;
 		frames = frames.slice( - LEAD );
 		for ( const f of frames ) f.old = true;

@@ -282,6 +282,21 @@ test( 'tells about shaders that are built at a draw call if a single picture tak
 
 } );
 
+// Firefox draws HTML effects over a game by itself. Measured with 32 blurred layers: all frames took 80 to 90 ms. For the game's own fences, a picture was
+// ready after 8 to 14 ms, but after 82 to 90 ms if they came behind the effects.
+
+test( 'a picture is not special if the frames around it were just as long', async () => {
+
+	start( { like: 'firefox', ahead: 2, refresh: 6 } );
+	browser.cost.pixels = 10;
+	browser.play( ( i, gl ) => { const isSeen = i % 40 >= 34; browser.cost.page = isSeen ? 70 : 0; browser.cost.hidden = isSeen ? 0 : 80; browser.busy( 1 ); triangle( gl ); } );
+	await browser.run( 9000 );
+	const { frames, slowFrames, causes, otherCauses } = scope.report();
+	assert.ok( slowFrames > 0.9 * frames && causes.length > 1, says() );
+	for ( const { hint } of [ ...causes, ...otherCauses ] ) assert.doesNotMatch( hint, /single pictures/, says() );
+
+} );
+
 test( 'one very heavy picture is the reason, and not the question that waits for it as in all the others', async () => {
 
 	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) {
@@ -413,7 +428,18 @@ test( 'a pause between draw calls was the browser only if one of about the same 
 	assert.deepEqual( open( [ 30, 1 ], [ 30, 1 ] ), [ 0, 0 ] ); // one can be open although the page is the slowest
 	assert.deepEqual( open( [ 0, 4 ], [ 80, 2 ] ), [ 0, 0 ] ); // the GPU has worked off some meanwhile: slow JavaScript
 
+	// The page and the GPU both seem to have been busy all the time, over ten frames. Then the page was held back. Not if one of them had time left.
+
+	const together = ( change = () => ( {} ), count = 10 ) => { const frames = Array.from( { length: count }, ( _, i ) => frame( { dt: 100, callback: 60, pause: 30, pauses: 35, strayPauses: 5, held: 35, older: 1, busy: 100, behind: true, waited: 5, ...change( i ) } ) ); findStops( frames ); return [ 'stops', 'strayStops', 'heldStops' ].map( ( name ) => frames.at( - 1 )[ name ] ); };
+	assert.deepEqual( together(), [ 35, 5, 35 ] );
+	assert.deepEqual( together( undefined, 9 ), [ 0, 0, 0 ] );
+	for ( const name of [ 'waited', 'idle', 'readWait', 'uploadWait' ] ) assert.deepEqual( together( ( i ) => ( { waited: 5, [ name ]: i < 6 ? 15 : 5 } ) ), [ 0, 0, 0 ], name ); // 11 of 100 ms on average
+	assert.deepEqual( together( ( i ) => ( { behind: i > 2 } ) ), [ 0, 0, 0 ] );
+	assert.deepEqual( together( ( i ) => ( { behind: i > 0 } ) ), [ 35, 5, 35 ] );
+	assert.deepEqual( together( ( i ) => ( { waited: 0, busy: i > 2 ? 100 : 0 } ) ), [ 0, 0, 0 ] );
+
 	// What is proven is waiting for the GPU, the rest is the page.
+
 
 	assert.deepEqual( Object.entries( savings( frame( { dt: 100, callback: 90, stops: 80, busy: 90, behind: true, waited: 5 } ) ) ).filter( ( [ , ms ] ) => ms > 0 ), [ [ 'script', 10 ], [ 'outside', 5 ], [ 'gpu', 85 ] ] );
 

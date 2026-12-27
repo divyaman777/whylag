@@ -10,7 +10,8 @@
  * - `upload`: copying data to the GPU
  * - `script`: the page's own JavaScript
  * - `gpu`: the GPU could not keep up
- * - `idle`: nothing was busy, something limits the frame rate: the browser, the screen or the game
+ * - `idle`: nothing was busy with the game, so something else limits the frame rate: the browser, the screen, the game itself, or HTML effects
+ *   of the page such as `backdrop-filter`
  * - `outside`: the page was busy outside its frame function: timers, loading, garbage collection, other programs
  */
 export type Cause = 'shader' | 'building' | 'pipeline' | 'read' | 'upload' | 'script' | 'gpu' | 'idle' | 'outside';
@@ -33,7 +34,7 @@ export interface CauseShare {
 	fix: string;
 	/** Something that happened in the same frames: look there first. Empty if there is nothing to add. */
 	hint: string;
-	/** The browser functions in which the page spent this time or waited for the GPU, with milliseconds. Empty if there are none to name. */
+	/** The browser functions, five at most, in which the page spent this time or waited for the GPU, with milliseconds. Empty if there are none to name. */
 	calls: Record<string, number>;
 	/** Only for `gpu`: what the page itself did meanwhile, and for how long per frame. That is the next limit. `null`: nothing to tell. */
 	next: { cause: Cause; frameMs: number } | null;
@@ -104,7 +105,7 @@ export interface Report {
 	gpu: string;
 	/** Size of the picture in pixels. `null` if unknown. */
 	canvas: [ width: number, height: number ] | null;
-	/** Last result of `testGpu()`. `null` if it has not run. */
+	/** Last result of `testGpu()`. `null` if it has not run since the start or the last `reset()`. */
 	gpuTest: GpuTest | null;
 	/** An error in stutterscope itself. The game goes on, but the recording ended there. `null`: there was none. */
 	error: string | null;
@@ -130,41 +131,60 @@ export interface Frame {
 	gpuLagMs: number | null;
 }
 
-/** What keeps the GPU busy. */
+/** What makes the pictures slow, the answer of `testGpu()`. */
 export interface GpuTest {
 	/** How long one picture takes if everything is drawn as usual, in milliseconds. */
 	frameMs: number;
+	/** The same without the HTML effects of the page, for example `backdrop-filter`. `null`: the page has none. */
+	withoutEffectsMs: number | null;
 	/** The same with almost no pixels. */
 	withoutPixelsMs: number;
 	/** The same with almost no pixels and only one triangle per draw call. */
 	oneTriangleMs: number;
-	/** The same without any draw call. `null` if this was not tried: it is only useful if much data is sent or compute shaders are used. */
+	/** The same without any draw call. `null`: not tried, because the game was fast enough by then, or limited by the page itself. */
 	withoutDrawsMs: number | null;
 	/**
-	 * What costs the most. `commands`: the draw calls themselves, whatever they draw. `other`: data that is sent in every frame, or compute
-	 * shaders. `geometry or commands`: these two cannot be told apart in this game. `null`: the GPU is not the limit, or the browser cannot tell.
+	 * Nothing is drawn, and the browser gets no new picture to show. `null`: not tried, for the same reasons or because this is WebGL 1, or not
+	 * possible in this game.
 	 */
-	main: 'pixels' | 'geometry' | 'commands' | 'other' | 'geometry or commands' | null;
+	withoutPictureMs: number | null;
 	/**
-	 * How much shorter a frame would be without each of them, from 0 to 1. They do not add up to 1. `null`: the test cannot tell. If only
-	 * `other` is `null`, there was too little of it to measure it on its own, and it is part of `commands`.
+	 * What costs the most:
+	 *
+	 * - `effects`: HTML effects of the page, `text` names the elements
+	 * - `pixels`: all that is done for each pixel
+	 * - `geometry`: the vertices
+	 * - `commands`: the draw calls themselves, whatever they draw
+	 * - `compositing`: what else the browser does to show a new picture
+	 * - `other`: new data in every frame, compute shaders, or something else that is not a draw call
+	 * - `geometry or commands`: these two cannot be told apart in this game
+	 * - `null`: the game is fast enough, none of them alone makes much difference, or the test cannot tell
 	 */
-	shares: { pixels: number; geometry: number | null; commands: number | null; other: number | null };
+	main: 'effects' | 'pixels' | 'geometry' | 'commands' | 'compositing' | 'other' | 'geometry or commands' | null;
+	/** The times change so much from one round to the next that the test cannot tell. `main` is `null` then. */
+	unclear: boolean;
+	/** How much shorter a frame would be without each of them, from 0 to 1. They do not add up to 1. `null`: not measured, or the test cannot tell. */
+	shares: { effects: number | null; pixels: number; geometry: number | null; commands: number | null; compositing: number | null; other: number | null };
 	/** The result in plain words. */
 	text: string;
+	/** The numbers behind the answer, for bug reports. What is in it can change with any version. */
+	measured: Record<string, unknown>;
 }
 
 export interface DiagnoseOptions {
 	/** Frames longer than this many milliseconds count as slow. Default: 50 */
 	slow?: number | undefined;
-	/** If the other frames take longer than this many milliseconds on average, the report explains them as well. Default: 20 */
+	/**
+	 * If the other frames take longer than this many milliseconds on average, the report explains them as well. A faster game is fast enough
+	 * for testGpu(), so it names nothing. Default: 20
+	 */
 	low?: number | undefined;
 }
 
 export interface GpuTestOptions {
-	/** How often the steps are repeated. Default: 2 */
+	/** How often the steps are repeated, up to twice as often if the times change too much to tell. Default: 2 */
 	rounds?: number | undefined;
-	/** Length of one step. Default: 0.5 */
+	/** Length of one step. It is longer in a slow game, because 8 frames are needed. Default: 0.5 */
 	seconds?: number | undefined;
 }
 
@@ -177,11 +197,12 @@ export interface Scope {
 	/** Every recorded frame, the oldest first. `seconds`: only the last part of the recording. */
 	frames: ( seconds?: number ) => Frame[];
 	/**
-	 * Finds out what keeps the GPU busy, by leaving work out: the game is drawn normally, then with almost no pixels, then with one
-	 * triangle per draw call as well, and if that does not explain it, without any draw call. Takes 4 to 5 seconds, longer if the game is
-	 * very slow. The picture is wrong meanwhile, and parts that the game draws only once can stay wrong until the page is loaded again.
+	 * Finds out what makes the pictures slow, by leaving work out: the game is drawn normally, without the HTML effects of the page, with
+	 * almost no pixels, and with one triangle per draw call as well. If that does not explain it, also without any draw call, and without a new
+	 * picture for the browser to show. Takes up to ten seconds, longer if the game is very slow or if the times change much. The picture is
+	 * wrong meanwhile, and parts that the game draws only once can stay wrong until the page is loaded again.
 	 *
-	 * The promise fails if the game does not draw during the test, for example in a hidden tab.
+	 * The promise fails if the game does not draw during the test, for example in a hidden tab, and after `stop()`.
 	 */
 	testGpu: ( options?: GpuTestOptions ) => Promise<GpuTest>;
 	/** Forgets everything so far and goes on recording. */
@@ -215,7 +236,7 @@ export interface Panel {
 export function showPanel( options?: PanelOptions ): Panel;
 
 export interface PacingOptions {
-	/** So many frames may wait for the GPU. Default: 2 */
+	/** So many frames may wait for the GPU at most. While two are enough to keep it busy, it is two. Default: 3 */
 	maxFrames?: number | undefined;
 }
 

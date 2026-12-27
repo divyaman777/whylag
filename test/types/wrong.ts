@@ -40,6 +40,8 @@ report.gpuLagMs.toFixed();
 report.gpuFps.toFixed();
 // @ts-expect-error - null as long as testGpu() has not run
 console.log( report.gpuTest.main );
+// @ts-expect-error - what is in `measured` can change, so nothing may depend on it
+console.log( report.gpuTest!.measured.frameMs.toFixed() );
 // @ts-expect-error - most fields are missing
 const empty: Report = { main: null };
 console.log( empty );

@@ -24,7 +24,7 @@ npm test
 |---|---|---|
 | `npm test` | The calculations, in a simulated browser with exact times. The types. The package as users get it | Nothing else. A few seconds |
 | `npm run test:cli` | The command, in every browser it finds, or only in those that the variable `STUTTERSCOPE_BROWSERS` names | Chrome, Edge, Chromium or Firefox. Some minutes |
-| `npm run test:browser -- firefox details.html --hidden` | Details in a real browser that do not depend on its speed | The browser you name: `chrome`, `edge`, `firefox`, on a Mac also `safari` |
+| `npm run test:browser -- firefox details.html unnoticed.html --hidden` | What does not depend on speed: details, and that a game gets the same answers and errors with the library as without it | The browser you name: `chrome`, `edge`, `firefox`, on a Mac also `safari` |
 | `npm run test:browser -- firefox all` | The right answer for pages with a known problem | The same, a graphics chip, and a visible window. Leave the computer alone meanwhile |
 | `npm run test:warmup` | The warm-up for three.js: counts the shaders of a small game and compares its pictures | Chrome or Firefox, and a graphics chip. About 12 minutes per browser. How to run only a part: see the top of `test/three-warmup/warmup.test.mjs` |
 
@@ -34,6 +34,6 @@ GitHub runs the first three for every change of the code. The other two need a r
 
 1. **First a failing test.** Write a test that fails because of the mistake, then correct the code. A test that has never failed proves nothing.
 2. Run a new test five times. One that fails now and then is worse than none.
-3. After a change in `src`, run `npm run build` and commit `dist/stutterscope.js` as well: people copy that file from here. `npm test` fails if it is out of date.
+3. After a change in `src`, run `npm run dist` and commit `dist/stutterscope.js` as well: people copy that file from here. `npm test` fails if it is out of date.
 4. Every number in the documentation comes from a measurement. Say on which computer and in which browser, how often you repeated it, and what went wrong.
 5. The library works without other packages, and in every browser that has WebGL. If a browser lacks a function, the library says what it cannot know instead of guessing.

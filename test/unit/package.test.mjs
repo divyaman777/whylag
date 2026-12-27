@@ -52,8 +52,9 @@ test( 'only files that users need are packed, and nothing private', () => {
 	const files = fs.readdirSync( installed, { recursive: true } ).map( ( name ) => name.replaceAll( '\\', '/' ) ).filter( ( name ) => fs.statSync( path.join( installed, name ) ).isFile() );
 	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/(cli\/)?[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
 	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
-	assert( files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) < 400 * 1024, 'too large' );
-	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
+	const kib = files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) / 1024;
+	assert.ok( kib < 600, `${ kib.toFixed( 0 ) } KiB: is there a file that does not belong here?` );
+	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@(?!example\.com\b)[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
 
 } );
 
@@ -62,6 +63,16 @@ test( 'everything named in package.json is there, the code and its types', () =>
 	const { exports, bin, main, types } = JSON.parse( read( 'package.json' ) );
 	const named = [ exports, bin, main, types ].flatMap( function flat( x ) { return typeof x === 'object' ? Object.values( x ).flatMap( flat ) : x; } );
 	assert.deepEqual( named.filter( ( name ) => fs.existsSync( path.join( installed, name ) ) === false ), [] );
+
+} );
+
+test( 'npx can take it from GitHub without the development dependencies', () => {
+
+	// With one of these scripts, npm would install them all first (84 MB), only to pack a few files. So dist/ is committed, and build.test.mjs
+	// makes sure that it is up to date.
+
+	const { scripts } = JSON.parse( read( 'package.json' ) );
+	assert.deepEqual( [ 'preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'build' ].filter( ( name ) => name in scripts ), [] );
 
 } );
 
@@ -114,6 +125,29 @@ test( 'src has no unknown names and nothing unused', () => {
 
 } );
 
+test( 'every default in the types is the one in the source', () => {
+
+	const declared = {}, types = fs.readdirSync( path.join( installed, 'types' ) ).map( ( name ) => read( `types/${ name }` ) ).join( '\n' );
+	const add = ( name, option, value ) => { declared[ name ] = { ...declared[ name ], [ option ]: value }; };
+	for ( const [ , name, body ] of types.matchAll( /^export interface (\w+).*\{\n([^]*?)^\}/gm ) ) for ( const [ , value, option ] of body.matchAll( /Default: (\S+)\s*\*\/\s*(\w+)\?/g ) ) add( name, option, value );
+	for ( const [ , option, value, name ] of types.matchAll( /@param (\w+) .*Default: (\S+)\n[^]*?export function (\w+)/g ) ) add( name, option, value );
+	assert.equal( Object.values( declared ).flatMap( Object.keys ).length, types.match( /Default:/g ).length ); // none was overlooked
+
+	const defaults = ( file, start ) => { // `name = value` between the brackets of a function
+
+		const code = read( `src/${ file }.js` ), from = code.indexOf( start );
+		return Object.fromEntries( [ ...code.slice( from, code.indexOf( ') {\n', from ) ).matchAll( /(\w+) = ([\d.]+|true|false)\b/g ) ].map( ( [ , option, value ] ) => [ option, value ] ) );
+
+	};
+
+	assert.deepEqual( declared, {
+		DiagnoseOptions: defaults( 'diagnose', 'export function diagnose(' ), GpuTestOptions: defaults( 'gpu-test', 'export async function testGpu(' ),
+		PanelOptions: defaults( 'panel', 'export function showPanel(' ), PacingOptions: defaults( 'pace', 'export function paceFrames(' ),
+		WarmUpOptions: defaults( 'three-warmup', 'async function run(' ), nonBlockingLinks: defaults( 'three-warmup', 'export function nonBlockingLinks(' )
+	} );
+
+} );
+
 // What the library really returns, as TypeScript. The compiler then compares it with the declared types: a field that exists only on one side
 // is an error, and so is a value of the wrong kind.
 
@@ -143,8 +177,9 @@ const realObjects = async () => {
 		scope = diagnose( { slow: 40, low: 1 } );
 		objects.nothing = [ 'Report', scope.report() ];
 		const data = new Uint8Array( 4 * 1048576 );
-		browser.cost.mibGpu = 8;
-		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long
+		Object.assign( browser.cost, { mibGpu: 8, page: 25 } );
+		browser.addElement( { names: 'menu', style: { backdropFilter: 'blur( 10px )' }, ms: 10 } );
+		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long. An HTML effect lies over it
 
 			browser.cost.pixels = i < 10 ? 3 : 30;
 			if ( i >= 10 ) gl.bufferSubData( 34962, 0, data );
@@ -155,7 +190,7 @@ const realObjects = async () => {
 		} );
 		await browser.run( 1000 );
 		const test = scope.testGpu();
-		await browser.run( 10000 );
+		await browser.run( 30000 );
 		await test;
 
 		// An empty value says nothing about its type, so everything has to be there at least once.

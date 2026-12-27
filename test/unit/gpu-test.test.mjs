@@ -85,16 +85,16 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 		const real = { pixels: whole - takes( { ...mix, pixels: 0 } ), geometry: whole - takes( { ...mix, geometry: 0 } ), commands: whole - takes( { ...mix, commands: 0 } ), compositing: whole - takes( { ...mix, other: 0 } ), effects: whole - takes( { ...mix, effects: 0 } ) };
 
-		// If the page needs longer than what is left for the GPU in the last step, nobody can see how long the GPU works meanwhile. The test
-		// assumes the middle, so geometry and draw calls can be wrong by half of the page's time. And what the browser does with the picture comes
-		// after everything the test can ask for.
+		// If the GPU finishes a picture while the page is busy, nobody can see when. The test assumes the middle, so geometry and draw calls can be wrong
+		// by half of the page's time, one too high and the other too low. And what the browser does with the picture comes after everything the test can
+		// ask for.
 
-		const page = mix.before + mix.after, end = ( mix.before + mix.pixels + mix.geometry + mix.commands ) % whole; // when the GPU finishes a picture, from the start of a frame
-		const unseen = r.main !== 'pixels' && mix.commands + mix.other < page || isSeen === false && end < page ? page / 2 + mix.other : 0;
-		if ( unseen > 0 ) loose ++;
+		const page = mix.before + mix.after, isHidden = ( m ) => ( m.before + m.pixels + m.geometry + m.commands + ( isSeen ? m.other + m.effects : 0 ) ) % takes( m ) < page;
+		const unseen = r.main !== 'pixels' && isHidden( { ...mix, pixels: 0, geometry: 0 } ) || isSeen === false && isHidden( mix ) ? page / 2 + mix.other : 0;
+		if ( unseen > 0.15 * whole + 2 ) loose ++;
 		const gain = Math.max( ...Object.values( real ) ), limit = Math.max( 0.15 * whole + 2, unseen ), wrong = [];
 
-		if ( r.main === null ? gain > limit : real[ r.main ] < gain - limit ) wrong.push( `said ${ r.main }` );
+		if ( r.main === null ? gain > limit : real[ r.main ] < gain - Math.max( limit, 2 * unseen ) ) wrong.push( `said ${ r.main }` );
 		if ( Math.abs( r.frameMs - whole ) > limit ) wrong.push( `${ r.frameMs.toFixed( 1 ) } ms` );
 		if ( r.main !== null && Math.abs( Math.min( r.shares[ r.main ] * whole, whole - refresh ) - real[ r.main ] ) > Math.max( 0.2 * whole, limit ) ) wrong.push( `share ${ r.shares[ r.main ].toFixed( 2 ) }` );
 		if ( wrong.length > 0 ) failures.push( `${ whole.toFixed( 1 ) } ms, ${ wrong.join( ', ' ) }, gains ${ Object.entries( real ).map( ( [ name, ms ] ) => `${ name } ${ ms.toFixed( 1 ) }` ).join( ', ' ) } | ${ JSON.stringify( { ...mix, ...options }, ( key, x ) => typeof x === 'number' ? + x.toFixed( 1 ) : x ) }` );
@@ -103,6 +103,7 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 	}
 
+	if ( process.env.SEED ) console.log( `${ games } games, ${ loose } with a larger limit` );
 	assert.ok( games - loose > 20, `${ games } games, but nobody can know the answer in ${ loose } of them` );
 	assert.deepEqual( failures, [], `${ failures.length } of ${ games } games` );
 

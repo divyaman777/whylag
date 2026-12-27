@@ -27,9 +27,21 @@ process.on( 'exit', () => { for ( const clean of open ) clean(); } );
  */
 export function launch( { name, program }, { args, env = () => ( {} ), pipes = [] } ) {
 
-	let profile;
-	try { profile = fs.mkdtempSync( path.join( home( program ), 'stutterscope-' ) ); } catch ( { message } ) { throw new Problem( `There is no place for an empty profile: ${ message }.`, 2 ); }
-	const child = spawn( program, args( profile ), { stdio: [ 'ignore', 'ignore', 'pipe', ...pipes ], env: { ...process.env, ...env( profile ) }, detached: WINDOWS === false } ); // a group of its own: Ctrl+C must not reach the browser
+	let profile, all;
+
+	try {
+
+		profile = fs.mkdtempSync( path.join( home( program ), 'stutterscope-' ) );
+		all = args( profile ); // Firefox gets its settings as files
+
+	} catch ( { message } ) {
+
+		if ( profile !== undefined ) fs.rmSync( profile, { recursive: true, force: true } );
+		throw new Problem( `There is no place for an empty profile: ${ /ENOSPC|EDQUOT/.test( message ) ? 'the disk is full' : message }.`, 2 );
+
+	}
+
+	const child = spawn( program, all, { stdio: [ 'ignore', 'ignore', 'pipe', ...pipes ], env: { ...process.env, ...env( profile ) }, detached: WINDOWS === false } ); // a group of its own: Ctrl+C must not reach the browser
 
 	// If this tool itself is killed, by somebody's time limit for example, it cannot clean up any more. Chrome notices that and ends. Firefox would
 	// go on forever, and without a window nobody would see it. So a small shell waits for the end of this tool. On Windows, a program ends with

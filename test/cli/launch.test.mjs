@@ -88,6 +88,12 @@ test( 'no place for the profile', () => {
 	try { assert.throws( () => run( '' ), { code: 2, message: /^There is no place for an empty profile: ./ } ); }
 	finally { for ( const name of names ) if ( before[ name ] === undefined ) delete process.env[ name ]; else process.env[ name ] = before[ name ]; }
 
+	// Firefox gets its settings as files. A full disk has a place for the folder, but not for them.
+
+	let folder;
+	assert.throws( () => run( '', { args: ( profile ) => { folder = profile; throw new Error( 'ENOSPC: no space left on device, write' ); } } ), { code: 2, message: 'There is no place for an empty profile: the disk is full.' } );
+	assert.equal( fs.existsSync( folder ), false );
+
 } );
 
 test( 'whatever ends this program, the browser ends with it', async () => {

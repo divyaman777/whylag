@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { didNotOpen, isThisComputer } from './address.js';
-import { launch } from './launch.js';
+import { launch, noPage } from './launch.js';
 import { Problem } from './options.js';
 import { fromFirefox } from './profile.js';
 import { RECORDER } from './recorder.js';
@@ -87,10 +87,10 @@ export function refuseUpdate( program, { platform = process.platform, env = proc
  * same Wi-Fi could replace what the game loads from them. Firefox can only be told to accept all, or exactly one, with a line in its profile.
  * @return {Promise<string>} This line, or nothing if no certificate is there.
  */
-const exceptionFor = ( address ) => new Promise( ( resolve ) => {
+const exceptionFor = ( address, timeout ) => new Promise( ( resolve ) => {
 
 	const { hostname, port } = new URL( address ), host = hostname.replace( /^\[|\]$/g, '' );
-	const socket = tls.connect( { host: host.endsWith( 'localhost' ) ? 'localhost' : host, port: port || 443, ...( net.isIP( host ) ? {} : { servername: host } ), rejectUnauthorized: false, timeout: 5000 }, () => {
+	const socket = tls.connect( { host: host.endsWith( 'localhost' ) ? 'localhost' : host, port: port || 443, ...( net.isIP( host ) ? {} : { servername: host } ), rejectUnauthorized: false, timeout }, () => {
 
 		resolve( `${ hostname }:${ port || 443 }:\tOID.2.16.840.1.101.3.4.2.1\t${ socket.getPeerCertificate().fingerprint256 }\t\n` ); // nsCertOverrideService.cpp
 		socket.destroy();
@@ -107,7 +107,10 @@ const valueOf = ( { type, value } ) => type === 'array' ? value.map( valueOf ) :
 export async function openFirefox( browser, { headless, flags, list, each } ) {
 
 	refuseUpdate( browser.program );
-	const exceptions = await Promise.all( list.filter( ( x ) => x.startsWith( 'https:' ) && isThisComputer( x ) ).map( exceptionFor ) );
+
+	// Without a scheme, https is only a guess. Some servers for http say nothing at all when they are asked for a certificate, Python's for example.
+
+	const exceptions = await Promise.all( list.filter( ( x ) => x.startsWith( 'https:' ) && isThisComputer( x ) ).map( ( x ) => exceptionFor( x, list.length > 1 ? 1000 : 5000 ) ) );
 
 	const { child, ended, clean } = launch( browser, {
 		args: ( profile ) => {
@@ -206,7 +209,7 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 			const read = ( text ) => { output += text; const x = output.match( /listening on (ws:\/\/\S+)/ ); if ( x !== null ) { child.stderr.off( 'data', read ); resolve( x[ 1 ] ); } };
 			child.stderr.on( 'data', read );
 			ended.then( reject );
-			setTimeout( () => reject( new Problem( 'Firefox did not answer within 60 seconds.' ) ), 60000 ).unref();
+			setTimeout( () => reject( new Problem( noPage( browser.name ) ) ), 60000 ).unref();
 
 		} );
 

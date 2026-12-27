@@ -65,14 +65,28 @@ test( 'a program that ends too early or cannot start gives the reason', async ()
 	assert.match( await reason( '' ), /^Test browser closed/ );
 	assert.match( await reason( "console.error( '[1:1:ERROR:x.cc(1)] Running as root without --no-sandbox is not supported.' );" ), /--no-sandbox/ );
 	assert.match( await reason( "console.error( '[1:1:FATAL:x.cc(1)] No usable sandbox! If you are running on Ubuntu 23.10+' );" ), /--no-sandbox/ );
+	assert.match( await reason( "console.error( '[1:1:FATAL:x.cc(1)] Zygote process exited prematurely with exit code 82 (setuid sandbox: failed to move to new namespaces)' );" ), /--no-sandbox/ );
+	assert.match( await reason( "console.error( 'Failed to move to new namespace: PID namespaces supported, but failed: errno = Operation not permitted' );" ), /--no-sandbox/ );
 	assert.match( await reason( "console.error( '[1:1:ERROR:x.cc(1)] Missing X server or $DISPLAY' );" ), /no screen.*--headless/i );
 	assert.match( await reason( "console.error( 'Error: no DISPLAY environment variable specified' );" ), /no screen.*--headless/i );
+
+	assert.match( await reason( "console.error( 'DevTools remote debugging is disallowed by the system admin.' ); setInterval( () => {}, 1000 );" ), /shows no page.*chrome:\/\/policy/ ); // it does not end
+	assert.match( await reason( "console.error( '1798398385946 RemoteAgent WARN Remote Agent is disabled by enterprise policy' ); setInterval( () => {}, 1000 );" ), /shows no page.*about:policies/ );
 
 	const x = launch( { name: 'Test browser', program: import.meta.dirname }, { args: () => [] } ), problem = await x.ended; // a folder
 	x.clean();
 	assert.match( problem.message, /^Test browser could not be started/ );
 	assert.equal( problem.code, 2 );
 	assert.equal( fs.existsSync( x.profile ), false );
+
+} );
+
+test( 'no place for the profile', () => {
+
+	const names = [ 'TMPDIR', 'TMP', 'TEMP' ], before = { ...process.env };
+	for ( const name of names ) process.env[ name ] = path.join( import.meta.filename, 'folder' ); // this is a file, so nothing can be in it
+	try { assert.throws( () => run( '' ), { code: 2, message: /^There is no place for an empty profile: ./ } ); }
+	finally { for ( const name of names ) if ( before[ name ] === undefined ) delete process.env[ name ]; else process.env[ name ] = before[ name ]; }
 
 } );
 

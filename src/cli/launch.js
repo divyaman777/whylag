@@ -11,6 +11,9 @@ import { Problem } from './options.js';
 const WINDOWS = process.platform === 'win32';
 export const NO_SCREEN = 'There is no screen here, so no window can open. Add --headless to test without a window. Such numbers do not stand for real players.';
 
+const FORBIDDEN = /remote debugging is disallowed|remote agent is disabled by enterprise policy/i; // the words of Chrome and Firefox
+export const noPage = ( name ) => `${ name } shows no page to this tool. The rules of a company or a school can cause that, the page chrome://policy or about:policies lists them. Try another browser with --browser.`;
+
 // The normal end, an error, the second Ctrl+C: all of them come by here. Only a kill does not.
 
 const open = new Set();
@@ -24,7 +27,8 @@ process.on( 'exit', () => { for ( const clean of open ) clean(); } );
  */
 export function launch( { name, program }, { args, env = () => ( {} ), pipes = [] } ) {
 
-	const profile = fs.mkdtempSync( path.join( home( program ), 'stutterscope-' ) );
+	let profile;
+	try { profile = fs.mkdtempSync( path.join( home( program ), 'stutterscope-' ) ); } catch ( { message } ) { throw new Problem( `There is no place for an empty profile: ${ message }.`, 2 ); }
 	const child = spawn( program, args( profile ), { stdio: [ 'ignore', 'ignore', 'pipe', ...pipes ], env: { ...process.env, ...env( profile ) }, detached: WINDOWS === false } ); // a group of its own: Ctrl+C must not reach the browser
 
 	// If this tool itself is killed, by somebody's time limit for example, it cannot clean up any more. Chrome notices that and ends. Firefox would
@@ -41,6 +45,7 @@ export function launch( { name, program }, { args, env = () => ( {} ), pipes = [
 
 		child.on( 'error', ( error ) => resolve( new Problem( `${ name } could not be started (${ error.code }): ${ program }`, 2 ) ) );
 		child.on( 'exit', () => setTimeout( () => resolve( new Problem( reason( name, output ) ) ), 100 ) ); // the last words come a moment later
+		child.stderr?.on( 'data', () => { if ( FORBIDDEN.test( output ) ) resolve( new Problem( noPage( name ) ) ); } ); // it stays open, but never answers
 
 	} );
 
@@ -111,7 +116,7 @@ function home( program ) {
 
 function reason( name, output ) {
 
-	if ( /without --no-sandbox|no usable sandbox/i.test( output ) ) return `${ name } does not start here with its protection against bad pages, usually because this is a container or the user is root. Add --no-sandbox if you trust the page.`;
+	if ( /without --no-sandbox|(usable|suid|setuid) sandbox|move to new namespace/i.test( output ) ) return `${ name } does not start here with its protection against bad pages, usually because this is a container or the user is root. Add --no-sandbox if you trust the page.`;
 	if ( /DISPLAY|x server|wayland/i.test( output ) ) return NO_SCREEN;
 	const last = output.trim().split( '\n' ).pop().trim();
 	return `${ name } closed before there was an answer.${ last === '' ? '' : ` Its last words: ${ last.slice( 0, 300 ) }` }`;

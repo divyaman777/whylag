@@ -126,7 +126,9 @@ test( 'wrong options', () => {
 	wrong( [ 'a.com', '--wrong' ], /There is no option --wrong/ );
 	wrong( [ 'a.com', '--wrong=1' ], /There is no option --wrong=1/ );
 	wrong( [ 'a.com', '--second', '5' ], /There is no option --second\. Did you mean --seconds\?/ );
-	wrong( [ 'a.com', '-seconds', '5' ], /There is no option -seconds/ );
+	wrong( [ 'a.com', '-seconds', '5' ], /There is no option -seconds\. Did you mean --seconds\?/ );
+	for ( const x of [ 'headless', 'version', 'help' ] ) wrong( [ 'a.com', '-' + x ], new RegExp( `There is no option -${ x }\\. Did you mean --${ x }\\?` ) ); // -h -e -a ... for parseArgs
+	wrong( [ 'a.com', '-x' ], /There is no option -x\. See/ );
 	wrong( [ 'a.com', '--constructor' ], /There is no option --constructor/ );
 	wrong( [ 'a.com', '--seconds' ], /--seconds needs a number from 1 to 600/ );
 	wrong( [ '--seconds', '--json', 'a.com' ], /--seconds needs a number from 1 to 600/ );

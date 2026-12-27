@@ -24,12 +24,13 @@ let folder = null, browser = null; // everything this program creates lies in th
 
 class Problem extends Error {} // something the person who started this can solve
 
-// Finding and starting a browser
+// Finding and starting a browser. On Linux the usual commands are scripts that change settings of the user: Chrome's makes an empty list of
+// programs, Ubuntu's for Firefox changes the default browser and the favourites. So the programs behind them come first.
 
 const FILES = {
 	darwin: { chrome: [ 'Google Chrome.app/Contents/MacOS/Google Chrome', 'Chromium.app/Contents/MacOS/Chromium' ], edge: [ 'Microsoft Edge.app/Contents/MacOS/Microsoft Edge' ], firefox: [ 'Firefox.app/Contents/MacOS/firefox' ] },
 	win32: { chrome: [ 'Google/Chrome/Application/chrome.exe' ], edge: [ 'Microsoft/Edge/Application/msedge.exe' ], firefox: [ 'Mozilla Firefox/firefox.exe' ] },
-	linux: { chrome: [ 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser' ], edge: [ 'microsoft-edge', 'microsoft-edge-stable' ], firefox: [ 'firefox', 'firefox-esr' ] }
+	linux: { chrome: [ '/opt/google/chrome/chrome', 'google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser' ], edge: [ '/opt/microsoft/msedge/msedge', 'microsoft-edge', 'microsoft-edge-stable' ], firefox: [ '/snap/bin/firefox', 'firefox', 'firefox-esr' ] }
 };
 
 const findProgram = ( name ) => {
@@ -39,7 +40,7 @@ const findProgram = ( name ) => {
 	if ( files === undefined ) throw new Problem( `There is no browser "${ name }". Use chrome, edge, firefox, safari, or the path of a browser.` );
 
 	const folders = platform === 'darwin' ? [ '/Applications', path.join( os.homedir(), 'Applications' ) ] : onWindows ? [ env.PROGRAMFILES, env[ 'PROGRAMFILES(X86)' ], env.LOCALAPPDATA ] : ( env.PATH || '' ).split( ':' );
-	const found = files.flatMap( ( file ) => folders.filter( Boolean ).map( ( place ) => path.join( place, file ) ) ).find( ( file ) => fs.existsSync( file ) );
+	const found = files.flatMap( ( file ) => folders.filter( Boolean ).map( ( place ) => path.resolve( place, file ) ) ).find( ( file ) => fs.existsSync( file ) );
 	if ( found === undefined ) throw new Problem( `${ name } is not installed in the usual place. Give the path of the program instead of the name.` );
 	return found;
 

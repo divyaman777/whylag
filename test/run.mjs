@@ -153,8 +153,10 @@ const show = ( page, answer, hidden ) => {
 	console.log( `\n${ page } in ${ answer.ua }${ hidden ? ', hidden' : '' }` );
 	if ( answer.error ) { console.log( `FAIL ${ answer.error }` ); return [ 'an error in the page' ]; }
 	if ( hidden === false && answer.visible !== 'visible' ) console.log( 'The window was not visible. Browsers slow down such pages, so the times mean nothing.' );
+	const { out = [] } = answer;
+	if ( out.length === 0 ) { console.log( 'FAIL Nothing was checked.' ); return [ 'nothing was checked' ]; }
 
-	for ( const { name, ok, top, share, text, ...rest } of answer.out ) {
+	for ( const { name, ok, top, share, text, ...rest } of out ) {
 
 		console.log( `${ ok ? 'ok  ' : 'FAIL' } ${ name.padEnd( 14 ) } ${ top ?? 'nothing' }${ share > 0 ? ` ${ Math.round( 100 * share ) }%` : '' }` );
 		if ( ok === false && Object.keys( rest ).length > 0 ) console.log( `     ${ JSON.stringify( rest ) }` );
@@ -162,7 +164,7 @@ const show = ( page, answer, hidden ) => {
 
 	}
 
-	return answer.out.filter( ( o ) => o.ok === false ).map( ( o ) => o.name );
+	return out.filter( ( o ) => o.ok === false ).map( ( o ) => o.name );
 
 };
 

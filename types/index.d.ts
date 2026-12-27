@@ -33,7 +33,7 @@ export interface CauseShare {
 	fix: string;
 	/** Something that happened in the same frames: look there first. Empty if there is nothing to add. */
 	hint: string;
-	/** The browser functions in which the page spent this time, with milliseconds. Empty if there are none to name. */
+	/** The browser functions in which the page spent this time or waited for the GPU, with milliseconds. Empty if there are none to name. */
 	calls: Record<string, number>;
 	/** Only for `gpu`: what the page itself did meanwhile, and for how long per frame. That is the next limit. `null`: nothing to tell. */
 	next: { cause: Cause; frameMs: number } | null;
@@ -106,6 +106,8 @@ export interface Report {
 	canvas: [ width: number, height: number ] | null;
 	/** Last result of `testGpu()`. `null` if it has not run. */
 	gpuTest: GpuTest | null;
+	/** An error in stutterscope itself. The game goes on, but the recording ended there. `null`: there was none. */
+	error: string | null;
 }
 
 /** One recorded frame. */
@@ -136,13 +138,18 @@ export interface GpuTest {
 	withoutPixelsMs: number;
 	/** The same with almost no pixels and only one triangle per draw call. */
 	oneTriangleMs: number;
+	/** The same without any draw call. `null` if this was not tried: it is only useful if much data is sent or compute shaders are used. */
+	withoutDrawsMs: number | null;
 	/**
-	 * What costs the most. `commands` is everything besides pixels and geometry: the draw calls themselves, compute shaders and new data.
-	 * `geometry or commands`: these two cannot be told apart in this game. `null`: the GPU is not the limit, or the browser cannot tell.
+	 * What costs the most. `commands`: the draw calls themselves, whatever they draw. `other`: data that is sent in every frame, or compute
+	 * shaders. `geometry or commands`: these two cannot be told apart in this game. `null`: the GPU is not the limit, or the browser cannot tell.
 	 */
-	main: 'pixels' | 'geometry' | 'commands' | 'geometry or commands' | null;
-	/** How much shorter a frame would be without each of them, from 0 to 1. They do not add up to 1. `null`: the test cannot tell. */
-	shares: { pixels: number; geometry: number | null; commands: number | null };
+	main: 'pixels' | 'geometry' | 'commands' | 'other' | 'geometry or commands' | null;
+	/**
+	 * How much shorter a frame would be without each of them, from 0 to 1. They do not add up to 1. `null`: the test cannot tell. If only
+	 * `other` is `null`, there was too little of it to measure it on its own, and it is part of `commands`.
+	 */
+	shares: { pixels: number; geometry: number | null; commands: number | null; other: number | null };
 	/** The result in plain words. */
 	text: string;
 }
@@ -155,7 +162,7 @@ export interface DiagnoseOptions {
 }
 
 export interface GpuTestOptions {
-	/** How often the three steps are repeated. Default: 2 */
+	/** How often the steps are repeated. Default: 2 */
 	rounds?: number | undefined;
 	/** Length of one step. Default: 0.5 */
 	seconds?: number | undefined;
@@ -171,8 +178,8 @@ export interface Scope {
 	frames: ( seconds?: number ) => Frame[];
 	/**
 	 * Finds out what keeps the GPU busy, by leaving work out: the game is drawn normally, then with almost no pixels, then with one
-	 * triangle per draw call as well. Takes about 3 seconds. The picture is wrong meanwhile, and parts that the game draws only once
-	 * can stay wrong until the page is loaded again.
+	 * triangle per draw call as well, and if that does not explain it, without any draw call. Takes 4 to 5 seconds, longer if the game is
+	 * very slow. The picture is wrong meanwhile, and parts that the game draws only once can stay wrong until the page is loaded again.
 	 *
 	 * The promise fails if the game does not draw during the test, for example in a hidden tab.
 	 */

@@ -122,8 +122,16 @@ const realObjects = async () => {
 	const { diagnose, showPanel, paceFrames } = await import( pathToFileURL( path.join( installed, 'src/index.js' ) ) ), objects = {};
 	let scope;
 
-	const rough = fakeBrowser( { clock: 100 } ); // a browser that hides the exact time
-	try { scope = diagnose(); objects.roughClock = [ 'Report', scope.report() ]; } finally { scope?.stop(); rough.close(); }
+	const strange = fakeBrowser( { clock: 100 } ); // it hides the exact time, and the recorder itself fails
+
+	try {
+
+		scope = diagnose();
+		strange.play( ( i, gl ) => { gl.getSyncParameter = () => { throw new Error( 'planted' ); }; gl.drawArrays( 4, 0, 3 ); } );
+		await strange.run( 1000 );
+		objects.strange = [ 'Report', scope.report() ];
+
+	} finally { scope?.stop(); strange.close(); }
 
 	const browser = fakeBrowser();
 	const kinds = ( object ) => Object.fromEntries( Object.entries( object ).map( ( [ name, value ] ) => [ name, typeof value ] ) );
@@ -134,9 +142,12 @@ const realObjects = async () => {
 
 		scope = diagnose( { slow: 40, low: 1 } );
 		objects.nothing = [ 'Report', scope.report() ];
-		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow, the page asks it now and then, and one frame is long
+		const data = new Uint8Array( 4 * 1048576 );
+		browser.cost.mibGpu = 8;
+		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long
 
 			browser.cost.pixels = i < 10 ? 3 : 30;
+			if ( i >= 10 ) gl.bufferSubData( 34962, 0, data );
 			gl.drawArrays( 4, 0, 3 );
 			if ( i % 10 === 5 ) gl.readPixels();
 			browser.busy( i === 15 ? 60 : 1 );
@@ -151,7 +162,7 @@ const realObjects = async () => {
 
 		const report = scope.report(), frame = scope.frames()[ 0 ], causes = [ ...report.causes, ...report.otherCauses ];
 		const filled = ( x ) => x !== null && ( typeof x !== 'object' || Object.keys( x ).length > 0 );
-		for ( const list of [ [ report, objects.roughClock[ 1 ] ], [ frame ], causes ] ) assert.deepEqual( Object.keys( list[ 0 ] ).filter( ( name ) => list.some( ( x ) => filled( x[ name ] ) ) === false ), [] );
+		for ( const list of [ [ report, objects.strange[ 1 ] ], [ report.gpuTest ], [ report.gpuTest.shares ], [ frame ], causes ] ) assert.deepEqual( Object.keys( list[ 0 ] ).filter( ( name ) => list.some( ( x ) => filled( x[ name ] ) ) === false ), [] );
 		Object.assign( objects, { report: [ 'Report', report ], frame: [ 'Frame', frame ], functions: [ 'Record<keyof Scope, "function">', kinds( scope ) ] } );
 		scope.stop();
 

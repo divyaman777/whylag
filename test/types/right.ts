@@ -42,6 +42,7 @@ same<Report[ 'objects' ], number>( true );
 same<Report[ 'gpuLagMs' ], number | null>( true );
 same<Report[ 'gpuFps' ], number | null>( true );
 same<Report[ 'gpuTest' ], GpuTest | null>( true );
+same<Report[ 'error' ], string | null>( true );
 
 if ( report.canvas !== null ) {
 
@@ -83,8 +84,9 @@ const checkGpu = async (): Promise<void> => {
 	const test: GpuTest = await scope.testGpu();
 	await scope.testGpu( { rounds: 1 } );
 	await scope.testGpu( { seconds: 1, rounds: 3 } );
-	same<GpuTest[ 'main' ], 'pixels' | 'geometry' | 'commands' | 'geometry or commands' | null>( true );
-	same<GpuTest[ 'shares' ], { pixels: number; geometry: number | null; commands: number | null }>( true );
+	same<GpuTest[ 'main' ], 'pixels' | 'geometry' | 'commands' | 'other' | 'geometry or commands' | null>( true );
+	same<GpuTest[ 'shares' ], { pixels: number; geometry: number | null; commands: number | null; other: number | null }>( true );
+	same<GpuTest[ 'withoutDrawsMs' ], number | null>( true );
 	console.log( test.shares.pixels * test.frameMs, test.withoutPixelsMs, test.oneTriangleMs, test.text );
 	if ( test.shares.geometry !== null ) console.log( `${ Math.round( 100 * test.shares.geometry ) }% shorter without the geometry` );
 

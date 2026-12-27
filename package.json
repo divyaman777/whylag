@@ -1,6 +1,6 @@
 {
   "name": "stutterscope",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Tells you why a WebGL or WebGPU game stutters in the browser, in plain words.",
   "license": "MIT",
   "author": "divyaman777",

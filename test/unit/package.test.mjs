@@ -125,6 +125,29 @@ test( 'src has no unknown names and nothing unused', () => {
 
 } );
 
+test( 'every default in the types is the one in the source', () => {
+
+	const declared = {}, types = fs.readdirSync( path.join( installed, 'types' ) ).map( ( name ) => read( `types/${ name }` ) ).join( '\n' );
+	const add = ( name, option, value ) => { declared[ name ] = { ...declared[ name ], [ option ]: value }; };
+	for ( const [ , name, body ] of types.matchAll( /^export interface (\w+).*\{\n([^]*?)^\}/gm ) ) for ( const [ , value, option ] of body.matchAll( /Default: (\S+)\s*\*\/\s*(\w+)\?/g ) ) add( name, option, value );
+	for ( const [ , option, value, name ] of types.matchAll( /@param (\w+) .*Default: (\S+)\n[^]*?export function (\w+)/g ) ) add( name, option, value );
+	assert.equal( Object.values( declared ).flatMap( Object.keys ).length, types.match( /Default:/g ).length ); // none was overlooked
+
+	const defaults = ( file, start ) => { // `name = value` between the brackets of a function
+
+		const code = read( `src/${ file }.js` ), from = code.indexOf( start );
+		return Object.fromEntries( [ ...code.slice( from, code.indexOf( ') {\n', from ) ).matchAll( /(\w+) = ([\d.]+|true|false)\b/g ) ].map( ( [ , option, value ] ) => [ option, value ] ) );
+
+	};
+
+	assert.deepEqual( declared, {
+		DiagnoseOptions: defaults( 'diagnose', 'export function diagnose(' ), GpuTestOptions: defaults( 'gpu-test', 'export async function testGpu(' ),
+		PanelOptions: defaults( 'panel', 'export function showPanel(' ), PacingOptions: defaults( 'pace', 'export function paceFrames(' ),
+		WarmUpOptions: defaults( 'three-warmup', 'async function run(' ), nonBlockingLinks: defaults( 'three-warmup', 'export function nonBlockingLinks(' )
+	} );
+
+} );
+
 // What the library really returns, as TypeScript. The compiler then compares it with the declared types: a field that exists only on one side
 // is an error, and so is a value of the wrong kind.
 

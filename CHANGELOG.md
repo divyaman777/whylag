@@ -2,15 +2,48 @@
 
 Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - not released yet
+## [1.0.0] - 2026-12-28
+
+**Version 0.1.0 gave wrong answers in the cases listed under "Fixed", although its tests were green.** If you have used it, measure again.
 
 ### Added
 
+- **`testGpu()`** finds out what keeps the graphics chip busy by leaving something out: pixels, geometry, draw calls, HTML effects such as `backdrop-filter`, showing the picture, new data. It says so if the times jump too much to tell.
+- **The command** also works with Firefox. It names the JavaScript functions that took the most time, and runs `testGpu()` at the end if the graphics chip may be the limit. New options: `--headless`, `--no-sandbox`, `--help`, `--version`. `--browser` also takes a name, not only a path.
+- The cause `idle`: nothing was busy with the game. The reason is a frame limit, or HTML effects.
+- `warmUp()` works with `WebGLRenderer` too, tested with three.js 0.188 and r128, and was tested with WebGPU. In 0.1.0 it was only for `WebGPURenderer`, and only tested with WebGL 2.
+- Works in workers with an OffscreenCanvas, and with Angular (zone.js).
+- The report counts draw calls, objects and vertices, and says so when pictures pile up in front of the GPU.
 - Types for TypeScript and for the suggestions of editors, also for the console version (`stutterscope/console`).
+
+### Changed
+
+- `share` now says how much shorter the slow frames could be at most without a cause. In 0.1.0 it was the time that the cause took, and that is something else, because the page and the GPU work side by side.
+- After a long pause between two draw calls, every WebGL or WebGPU call is timed for a few frames, at most every three seconds. That tells whether the browser had stopped the page or JavaScript was working.
+- `paceFrames()` lets three pictures wait at most, and only two while two are enough. In 0.1.0 it was two. It leaves WebGL games in Firefox alone: only about two pictures wait there anyway, and holding the game back as well made them come up to one picture later.
+- Needs Node.js 22 or later. In 0.1.0 it was 20.11.
 
 ### Fixed
 
-- Bundlers no longer leave out `import 'stutterscope/console'`.
+Wrong answers of 0.1.0:
+
+- **A slow GPU was blamed on a harmless question that waited for it.** In a Godot game with one `getParameter()` per frame, it said `read`. Without that question nothing got faster.
+- **In Chrome, a slow GPU was blamed on whatever the page did meanwhile.** One 10 MiB texture per frame was called `upload` 96%, and 30,000 small draw calls `script` 100%. Without them, the frames were 0% and 9% shorter.
+- **Uploads from a big buffer were counted as a whole.** In that Godot game it said 1284 MiB, and it was 0.02.
+- **JavaScript after an `await`** in the game loop was called `outside`.
+- **Waiting in `useProgram()`** was blamed on JavaScript.
+- **In Safari,** waiting for shaders was blamed on JavaScript, and in WebGPU a slow GPU was called `outside`.
+- **After `stop()`,** `text()` reported a freeze that never happened.
+
+Other mistakes of 0.1.0:
+
+- **`paceFrames()` made WebGPU games slower.** In Firefox 162, code that waits in the same way brought a game from 52 to 19 pictures per second.
+- `paceFrames()` did nothing for async game loops, and `maxFrames: 0` stopped the game for ever.
+- Bundlers left out `import 'stutterscope/console'`.
+
+### How the last changes were tested
+
+The table in the README comes from the versions just before 1.0.0. After that, two independent reviews and the measurements led to these changes: slow frames stay in the report also if every call in them was timed, the calls of a game that runs well are never timed, calls inside of other calls count only once, a refused draw call does not end the recording, `testGpu()` is not misled by HTML effects that change by themselves, and `paceFrames()` leaves WebGL in Firefox alone. Each of them has a test that fails without the change.
 
 ## [0.1.0] - 2026-12-27
 

@@ -1,30 +1,50 @@
 # stutterscope
 
-**Tells you why a web game stutters, in plain words.** It uses only standard browser functions, so it does not depend on the engine: tested with three.js, Babylon.js, PlayCanvas and plain WebGL and WebGPU. No dependencies. Nothing leaves your computer.
+**Tells you why a web game stutters, and how much faster it can get.**
+
+It watches the WebGL and WebGPU functions of the browser. Every engine has to use them, so it does not depend on one engine. Tested with three.js, Babylon.js, PlayCanvas, Unity and Godot in Chrome and Firefox, and with our own test pages in Safari's engine. No dependencies. Nothing leaves your computer.
+
+Its answer for our demo page with the problem "New shaders during play", shortened:
 
 ```
-Graphics: ANGLE (Intel, Mesa Intel(R) Graphics (RPL-P), OpenGL 4.6), picture 1920 x 894
-19.5 frames per second over 20.1 s. 167 of 392 frames took longer than 50 ms, the longest 512 ms.
- 54% of the slow time: The page's own JavaScript. Record a CPU profile: ...
- 24% of the slow time: The page waited for shaders. Build shaders before play. ...
-Shaders built: 136, 86 of them with a text that had been built before.
+108.1 frames per second over 10.1 s. 37 of 1087 frames took longer than 50 ms, the longest 110 ms.
+How much shorter the slow frames could be without each cause, at most:
+ 94%  The page waited for shaders, mostly in getProgramParameter. Build shaders before play. ...
+Usual frame: 1 draw calls, 3 vertices. Most data in one frame: 0.0 MiB. Shaders built: 37.
+These functions took the most time in the slow frames:
+ 99%  problems.shader  index.html:70:39
 ```
 
 An FPS counter tells you *that* a game is slow. This tells you *why*, so you fix the right thing.
 
 ## Three ways to use it
 
-**1. Check any game with one command.** It opens a fresh window of your installed Chrome or Edge. Play until it closes.
+It is not on npm yet. `npx` gets it from GitHub.
+
+**1. Check any game with one command.** It opens the game in a fresh window of your installed browser. Play until it closes.
 
 ```
-npx stutterscope https://example.com/game --skip 10 --seconds 30
+npx --allow-git=root github:divyaman777/stutterscope https://example.com/game --skip 10 --seconds 30
 ```
 
-`--skip` leaves out the loading screen. `--json` prints all numbers, for scripts and AI coding tools.
+| Option | What it does |
+|---|---|
+| `--skip 10` | Leaves out the first 10 seconds, the loading screen for example |
+| `--seconds 30` | Records for 30 seconds. Ctrl+C ends it early and still prints the answer |
+| `--browser firefox` | `chrome`, `edge`, `chromium`, `firefox`, or the path of one |
+| `--json` | Prints all numbers, for scripts and AI coding tools |
 
-**2. Check a running game in any browser, Firefox too.** Open the developer console, paste the content of [`dist/stutterscope.js`](dist/stutterscope.js), and a small panel appears. If the game sits inside another page, select its frame in the console first.
+It needs Node.js 22 or later, and Git. npm 12 allows packages from GitHub only with `--allow-git=root`; older versions ignore it.
+
+The answer names the cause and the functions that took the most time. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
+
+**2. Check a running game in any browser, Safari too.** Open the developer console, paste the content of [`dist/stutterscope.js`](dist/stutterscope.js), and a small panel appears. When you paste for the first time, Chrome and Firefox ask you to type `allow pasting`. In Safari, first switch on "Show features for web developers" in the advanced settings. If the game sits inside another page, select its frame in the console before.
 
 **3. Build it into your game.**
+
+```
+npm install --allow-git=root github:divyaman777/stutterscope
+```
 
 ```js
 import { showPanel } from 'stutterscope';
@@ -32,30 +52,53 @@ import { showPanel } from 'stutterscope';
 if ( location.search.includes( 'debug' ) ) showPanel();
 ```
 
-Without the panel:
+Without the panel, also inside a worker:
 
 ```js
 import { diagnose } from 'stutterscope';
 
 const scope = diagnose();
 // ...play...
-console.log( scope.text() );       // or scope.report() for the numbers
+console.log( scope.text() );          // or scope.report() for the numbers
+console.log( await scope.testGpu() ); // what keeps the GPU busy
 ```
+
+Types for TypeScript are included. With npm 12, also write `allow-git=root` into the file `.npmrc` of your project: `npm ci` needs it.
 
 ## What it can tell you
 
 | Cause | In plain words | Usual fix |
 |---|---|---|
 | `shader` | The page waited for shaders | Build them behind the loading screen |
-| `building` | The browser was building shaders | The same, and use fewer different ones |
-| `pipeline` | The page waited while creating WebGPU pipelines | `createRenderPipelineAsync()` before play |
-| `read` | The page waited for an answer from the GPU | No `readPixels()` or `getError()` during play |
-| `upload` | Too much data copied at once | Spread it over frames |
+| `building` | The browser was building shaders, the page could not do anything about it | The same, and use fewer different ones |
+| `pipeline` | The page waited while creating WebGPU pipelines | Create them before play |
+| `read` | The page asked the GPU something and waited for the answer | No `readPixels()` or `getError()` during play |
+| `upload` | Copying data to the GPU | Spread it over frames, update only what changed |
 | `script` | The page's own JavaScript | Record a CPU profile |
-| `gpu` | The GPU could not keep up | Draw fewer pixels |
-| `outside` | Timers, loading, garbage collection, other programs | Look outside the game loop |
+| `gpu` | The GPU could not keep up | Run `testGpu()`, see below |
+| `outside` | The page was busy outside its frame function | Look at timers, loading, garbage collection |
+| `idle` | Nothing was busy with the game | A frame limit in the code, the browser or the screen, or HTML effects: run `testGpu()` |
 
 It also counts shaders that were built twice, and tells you when the browser draws without a graphics chip.
+
+**The percentages are gains, not time spent.** `54% script` means: without this JavaScript, the slow frames would be up to 54% shorter. They do not add up to 100%, because the page and the GPU work at the same time: 30 ms of JavaScript cost nothing while the GPU needs 50 ms anyway.
+
+**They are upper limits.** If the page needs 50 ms per frame and the GPU 45, `script` is the right answer, but after 10% the GPU is the limit. The report cannot warn you: while the page works without a pause, the browser does not say when the GPU has finished. So fix the first cause, then measure again.
+
+### What keeps the graphics chip busy
+
+`testGpu()` lets the game go on and leaves something out, again and again. What makes the pictures come faster was the reason.
+
+| Answer | What costs the most | Usual fix |
+|---|---|---|
+| `pixels` | Drawing the pixels | Lower render scale, cheaper full-screen effects |
+| `geometry` | The vertices | Simpler models, do not draw what nobody sees |
+| `commands` | The number of draw calls | Merge objects, use instancing |
+| `effects` | HTML effects over the game, such as `backdrop-filter: blur()`. It names the elements | Remove them, or make them much smaller |
+| `compositing` | Showing the picture: the browser needs that time | Smaller canvas, no multisampling |
+| `other` | New data in every frame, compute shaders | Upload less, compute less |
+
+Glass menus over a game are easy to overlook. On our laptop, one blurred layer over the whole screen costs Firefox about 5 ms for every picture and Chrome 1 to 2 ms, 32 of them 340 ms and 45 ms. A game cannot see this work of the browser by itself.
 
 ## For AI coding tools
 
@@ -63,27 +106,42 @@ It also counts shaders that were built twice, and tells you when the browser dra
 
 ## Fix shader stutter in three.js
 
-For games that use three.js's `WebGPURenderer`, also in its WebGL 2 mode. Builds the shaders behind your loading screen, without freezing the page in Firefox.
+`warmUp()` builds all shaders of a three.js game behind your loading screen, so that they do not interrupt play. It draws one object of every kind with your own `frame` function, a few at a time, and puts everything back.
 
 ```js
-import { nonBlockingLinks, warmUp } from 'stutterscope/three-warmup';
+import { warmUp } from 'stutterscope/three-warmup';
 
-const context = canvas.getContext( 'webgl2', { antialias: true } );
-nonBlockingLinks( context ); // before the renderer is created
-const renderer = new THREE.WebGPURenderer( { canvas, context, forceWebGL: true } );
-await renderer.init();
 // ...load the game, keep the loading screen...
-await warmUp( { renderer, scene, frame: () => pipeline.render(), extra: [ carModel ], onProgress: ( done ) => { bar.value = done; } } );
+const result = await warmUp( {
+	renderer, scene,
+	frame: () => composer.render(),   // exactly what your game calls to draw one frame
+	extra: [ carModel ],              // objects that are added later
+	onProgress: ( done ) => { bar.value = done; }
+} );
+if ( result.complete === false ) console.log( result.missing, result.notDrawn );
+// ...start the loop of the game, remove the loading screen
 ```
 
-Measured on a published three.js city driving game, on a local copy (first visit, middle of 3 runs, one laptop):
+It works with `WebGLRenderer` (tested with three.js 0.188 and with r128 from a script tag) and with `WebGPURenderer` (0.188, with WebGPU and with WebGL 2). Complete pages to copy from: `examples/three-webgl.html`, `examples/three-r128.html`, `examples/three-webgpu.html`.
 
-| | Loading screen | Frames per second, first 40 s of play |
-|---|---|---|
-| Firefox | 15 s → 41 s | 6.6 → 20.6 |
-| Chrome | 11 s → 31 s | 10.9 → 21.5 |
+The tests play a small game with all kinds of lights, materials and effects: nothing is built in play any more, and all pictures are the same as without `warmUp()`, pixel by pixel. A bigger one, without → with `warmUp()`:
 
-**The loading screen gets longer.** Browsers build shaders one after the other, here about 0.1 s each. In our tests, only fewer different shaders shortened it. The game needed five small edits. On WebGPU it is untested, and it uses one private field of three.js (`renderer._pipelines`), tested with 0.186 and 0.188. For `WebGLRenderer`, see [`@adatechnology/game-render-three`](https://www.npmjs.com/package/@adatechnology/game-render-three).
+| | Loading screen | Shaders built in play | Frames over 50 ms | Longest frame in play |
+|---|---|---|---|---|
+| `WebGLRenderer`, Chrome | 1.05 s → 2.83 s | 33 → 0 | 24 → 0 | 143 ms → 19 ms |
+| `WebGLRenderer`, Firefox | 1.09 s → 2.94 s | 33 → 0 | 24 → 0 | 126 ms → 22 ms |
+| `WebGLRenderer` r128, Chrome | 1.31 s → 3.76 s | 25 → 0 | 24 → 0 | 158 ms → 20 ms |
+| `WebGLRenderer` r128, Firefox | 1.35 s → 3.83 s | 25 → 0 | 24 → 0 | 150 ms → 28 ms |
+| `WebGPURenderer` with WebGPU, Chrome | 0.88 s → 1.09 s | 29 → 0 | 25 → 0 | 166 ms → 30 ms |
+| `WebGPURenderer` with WebGL 2, Chrome | 1.23 s → 3.65 s | 29 → 0 | 26 → 0 | 240 ms → 27 ms |
+| `WebGPURenderer` with WebGL 2, Firefox | 1.41 s → 4.02 s | 29 → 0 | 30 → 0 | 210 ms → 34 ms |
+
+<sub>A drive of 12 seconds through a street with about 600 objects and 55 to 63 shaders, 1920 pixels wide, three.js 0.188 if not said otherwise. Laptop with Linux and an Intel chip, Chrome 159 and Firefox 161, empty caches as on a first visit. Middle value of three runs; the loading times of single runs are at most 6 % away from it. Repeat it with `node test/three-warmup/timing.mjs`.</sub>
+
+- **The loading screen gets longer**, because all shaders are built there, not only those of the first picture. Only fewer different shaders shorten it.
+- **In Firefox the picture stops for every shader while it is built**, also with functions that are called asynchronous. Behind the loading screen that means that a bar moves in small jumps. During play it is a stutter, so everything has to be built before.
+- **Call it again** behind the next loading screen when the game changes the number of lights, fog, tone mapping or effects, or adds materials that `warmUp()` has never seen: then three.js needs other shaders.
+- `renderer.compileAsync()` of three.js alone is not enough: in the same game 29 shaders were still built in play, instead of 33. It leaves out shadows and objects that come later, and a game with post-processing needs other shaders than those for drawing directly to the screen.
 
 ## Shorter reaction time
 
@@ -93,38 +151,104 @@ import { paceFrames } from 'stutterscope';
 paceFrames(); // before the game starts its loop
 ```
 
-When the GPU is too slow, browsers let several finished frames wait, and the player sees an old picture. This lets at most two wait. It does not raise the frame rate.
+If the GPU is too slow, the pictures that the page has ordered wait in a queue, and the player sees an old one. This keeps the queue short, so the game reacts sooner. It does not raise the frame rate.
+
+Measured with a GPU that is too slow, without → with `paceFrames()`:
+
+| | A picture every | From the order until the picture is finished |
+|---|---|---|
+| Laptop, Chrome, WebGL 2 | 49.5 ms → 49.4 ms | 198 ms → 99 ms |
+| Laptop, Chrome, WebGPU | 42.2 ms → 43.6 ms | 177 ms → 88 ms |
+| Laptop, Firefox, WebGPU | 45.6 ms → 45.3 ms | 93 ms → 92 ms |
+| Mac, Chrome, WebGL 2 and WebGPU | at most 2% longer | 98 to 225 ms → 36 to 129 ms |
+| Mac, Safari's engine, WebGPU | at most 2% longer | 180 to 914 ms → 22 to 86 ms |
+| Mac, Firefox, WebGPU | at most 2% longer | 40 to 90 ms → 28 to 86 ms |
+
+<sub>Mac: several loads of 20 to 45 ms per picture, measured with the version before the last change of this function.</sub>
+
+- **For WebGL games in Firefox it does nothing.** There, only about two pictures wait anyway. When we held the game back as well, the pictures came up to one picture later.
+- **In Safari's engine with WebGL 2** it made no difference. In WebGL 1 it does nothing.
+- **If JavaScript is the limit,** the frame rate stays the same: at most 4% difference with three different loads in each browser (laptop, our test page).
 
 ## How it works
 
-Each slow frame is split into parts that are measured, not guessed: the time inside the drawing functions that can block, and the rest of your frame function. While the page is idle, a light timer checks whether the GPU still has unfinished frames.
+A frame is over when both the page and the GPU are done with their part. The recorder measures both sides:
+
+- **The page:** the time in your frame function, and in the browser functions that can block it.
+- **The GPU:** after each frame a mark is left behind. Later the browser is asked whether the GPU has reached it. The answer only counts if the browser cannot have been late with the news.
+
+From this it calculates for each frame how much shorter it would have been without each cause.
+
+**Waiting or working?** If the GPU is far behind, Chrome stops the page inside an ordinary draw call. From outside, that looks like slow JavaScript. So after a long pause between two draw calls, every WebGL or WebGPU call is timed for a few frames: what passed inside the calls was waiting, the rest was JavaScript. This happens at most every 3 seconds, for at most 5% of the time, and the report leaves out the frames that it made much longer, unless they would have been slow anyway.
 
 ## How well it works
 
-Measured on 27 December 2026 on one laptop (Linux, Intel graphics), in visible windows with empty profiles.
+**A named cause counts as right only if the game gets faster without it, and more than without anything else, or nearly as much.** So we removed each problem and measured again. On the test pages, the gain also had to fit the reported percentage, within 20 points.
 
-- **Known problems:** ten test cases, each with one problem we built in on purpose, or none. Three rounds each in Chrome 159 and Firefox 161: the right cause in 60 of 60, with at least 93% of the time given to it. Two more rounds with the final version: 40 of 40. WebGPU (Chrome only): 6 of 6. For large WebGPU uploads it names the GPU and adds the hint to look at the uploads first.
-- **Two published games,** on local copies: its answers match what we had found before with other measurements. In one, the GPU limits the frame rate. In the other, shaders are built again and again during play. Both use three.js.
-- **Engines:** normal play, slow JavaScript and new shaders were recognised in small scenes made with Babylon.js 9.40 and PlayCanvas 2.25 (one run each).
-- **Its own cost,** middle of 3 runs, lowest and highest in brackets:
+| Tested | Cases | Right |
+|---|---|---|
+| Test pages with known problems, laptop | 154 | 149 |
+| Test pages with known problems, Mac: Firefox with WebGL, Safari's engine with WebGPU | 118 | 117 |
+| Scenes in real engines, laptop | 138 | 135 |
+| `testGpu()`, laptop | 33 | 33 |
 
-| Game | Browser | Without, frames per second | With |
-|---|---|---|---|
-| Simple scene, limited by the GPU | Chrome | 35.3 (35.2 to 35.6) | 35.5 (35.1 to 35.6) |
-| | Firefox | 35.1 (34.9 to 35.2) | 35.1 (35.0 to 35.4) |
-| City driving game that builds many shaders | Chrome | 18.9 (17.3 to 19.0) | 18.1 (18.1 to 18.6) |
-| | Firefox | 10.5 (10.4 to 10.7) | 12.2 (9.6 to 12.4) |
+<sub>Laptop: Intel Core i5-13420H with Intel UHD graphics, Linux, Chrome 159, Firefox 161. Mac: Mac mini with M4, macOS 27.2.1, Chrome 159, Firefox 162, Safari 27.2. Engines: Unity 6000.6 and 2022.3, Godot 4.7, three.js 0.188 and r128, Babylon.js 9.40, PlayCanvas 2.25. December 2026. The pictures were recorded with the last versions before 1.0.0, on the Mac with an older one than on the laptop, and judged by the rules of 1.0.0. How the later changes were tested is in the changelog.</sub>
 
-The second game varies a lot between runs, so a small cost is possible there. Use the tool for finding problems, not in the version your players get.
+**Safari itself was not tested.** Its engine was: the WebKit of Safari 27.2 in a small program of our own. The screen of the Mac was locked meanwhile, and the browsers still drew 60 pictures per second.
 
-Not tested: Windows, macOS, phones, Safari, Unity.
+**Where it was wrong:**
 
-Repeat the tests: `npm test` (Chrome) and `node test/run.mjs firefox`.
+- **Test pages, laptop:** the wrong cause in 1 of 154 cases. In Firefox, one `readPixels()` in a game whose GPU needs 20 ms per picture was called `gpu`. In the other 4, the main cause was right but a percentage did not fit, for example `script` 41% instead of 12% beside 64 MiB of new data.
+- **Test pages, Mac:** an upload that costs only 0.7 ms, in Safari's engine.
+- **Engines,** all in Firefox: three.js with a texture of 4096 x 4096 pixels that is copied from a canvas in every frame (2 scenes, it said `gpu` instead of `upload`), and a Unity scene with 60,000 draw calls and heavy pixels (it said `outside` in one of two runs, and `testGpu()` found the pixels in both).
+- **Harder on purpose, not in the table:** 49 engine scenes in which the page and the GPU are busy at the same time. Right in 46. In the other three, the page needed 82 to 93% as long as the GPU.
+
+**Its own cost:**
+
+- **All the time:** at most 0.2 ms per frame for 5,000 objects, drawn as an engine does it. For 60,000 draw calls and nothing else, 0.5 to 1.4 ms in Chrome and 1.4 to 2 ms in Firefox. In games of real engines with 60,000 draw calls, a frame took at most 0.1 ms longer in Chrome and 1 ms in Firefox.
+- **While every call is timed,** so only in games with such long pauses. Measured with a page that does nothing else: with 18,000 calls per frame, it needed 5 to 7 ms instead of 0.7 in Chrome, and 3 to 8 instead of 2 in Firefox. With 180,000 calls it was 45 to 47 instead of 8, and 30 to 32 instead of 13. The frame after that is as fast as before.
+- **The command:** a page that is limited by its own JavaScript lost 1 to 2% of its frame rate in Chrome, and 3.6% in Firefox.
+
+Use it for finding problems, not in the version your players get.
 
 ## Limits
 
-- **It names the kind of problem, not the line of code.** For `script`, record a CPU profile next.
-- **WebGL 1** cannot tell when the GPU has finished, so a slow GPU is listed as `outside` there.
-- **Games that draw in a worker** are not seen.
-- Browsers keep built shaders. To see what a new player sees, use an empty browser profile. The command above does that by itself, but the graphics driver may still remember some.
-- Measure in a visible window on a real computer. Hidden browsers and virtual machines behave differently.
+**Answers that can be wrong or too high**
+
+- **The page and the GPU are nearly equally slow,** within about 10%. It can name either of them, and fixing it helps only until the other one is the limit.
+- **A slow GPU can hide behind a busy page.** If the report says `script` or `outside` and names many draw calls, run `testGpu()` as well.
+- **Two problems in the same frame,** such as a new shader and a heavy picture, or new shaders and large uploads in every frame. Then the percentages are less exact, and the wrong one of the two can come first.
+- **Reading back in the same frame.** If the page draws and then waits in `readPixels()`, the JavaScript in between can be named although the GPU was busy at the same time. The gain without the reading can be too high as well.
+- **Shaders that are built late.** Some graphics drivers build a shader only when something is drawn with it. That looks like a slow GPU. The report gives a hint.
+- **Textures from a canvas or an image in Firefox** cost time that no page can see. The report says `gpu` and gives a hint, and `testGpu()` finds out.
+- **Game loops with `setTimeout()`** instead of `requestAnimationFrame()`: in Chrome, the answer was wrong in one of our tests.
+- **`testGpu()` is less exact** with render bundles, indirect draw calls, occlusion queries and transform feedback. If it cannot tell whether the geometry or the draw calls cost more, it says `geometry or commands`.
+
+**What it cannot see**
+
+- **Only the command shows which functions are slow,** not the panel or the library. Their names are readable only if the game was built with them. Firefox needs version 154 or newer for this.
+- **Games that draw in a worker:** the command sees them in Chrome, Edge and Chromium, not in Firefox.
+- **HTML effects of the page around the game,** if the game runs in a worker or inside another page.
+- **WebGL 1** cannot tell when the GPU has finished. The time shows up as `idle` there. `testGpu()` finds out more.
+- **Clocks that were made imprecise** to protect against tracking (Tor Browser, Firefox with `resistFingerprinting`) are too rough. It says so and names no cause.
+- **WebXR** is not supported.
+
+**What it changes in the game**
+
+- **During `testGpu()` the game draws less.** What it draws only once in that time, such as a shadow map that is never updated, stays wrong until the page is loaded again.
+- **Started in the middle of a game** whose GPU is too slow, it can stop the game once for a moment.
+- **If only the canvas fills the screen,** you can read the panel in Chrome, but not click it. Make an element around the canvas full-screen instead.
+
+**Browsers and computers**
+
+- **The command cannot start Safari.** Paste the console version there.
+- **The command waits two minutes** for you to get past a login page. It accepts a certificate that nobody has signed only from your own computer. If your company forbids remote control of the browser, it cannot work.
+- **Safari** shows only 30 pictures per second in low power mode, and for a page inside another site until somebody clicks. That is reported as `idle`.
+- **Without a screen** (`--headless`), Chrome on Linux draws with the processor, so everything is much slower than for a player. Firefox on Linux has no WebGL then: use `xvfb-run`, or Chrome.
+- **Browsers keep built shaders.** To see what a new player sees, use an empty browser profile. The command does that by itself, but the graphics driver may still remember some.
+- **Measure in a visible window on a real computer.** Hidden browsers and virtual machines behave differently.
+- **Windows:** not tested yet. **macOS:** the command was not tested there. Phones were not tested.
+
+## Development
+
+`npm ci`, `npm test`. [`CONTRIBUTING.md`](CONTRIBUTING.md) explains the tests, [`SECURITY.md`](SECURITY.md) what the tool does with data. MIT licence.

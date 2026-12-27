@@ -158,7 +158,7 @@ for ( const name of names ) {
 			assert.equal( x.code, 0, x.err );
 			assert.match( x.out, /do not stand for real players/ );
 			assert.match( x.out, /^Graphics: ./m );
-			assert.equal( /^Graphics: .*SwiftShader/m.test( x.out ), /the processor did the work of the graphics chip/.test( x.out ) );
+			assert.equal( /the processor did the work of the graphics chip/.test( x.out ), /^Graphics: .*(SwiftShader|llvmpipe|Basic Render)/mi.test( x.out ) );
 			assert.doesNotMatch( x.out, /graphics driver/, 'nobody has to check a driver because this command opens no window' );
 			assert.match( x.out, /frames per second over/ );
 

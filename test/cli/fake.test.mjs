@@ -39,6 +39,18 @@ test( 'a browser that does everything right', { skip }, () => {
 
 } );
 
+test( 'without a window, the processor often draws, and nobody has to check a driver then', { skip }, () => {
+
+	for ( const [ gpu, isProcessor ] of [ [ 'Microsoft Basic Render Driver', true ], [ 'llvmpipe, or similar', true ], [ 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)', true ], [ 'NVIDIA GeForce RTX 3060', false ] ] ) {
+
+		const { stdout } = run( JSON.stringify( { report: { gpu } } ), { args: [ '--seconds', '1' ] } );
+		assert.equal( stdout.includes( 'the processor did the work of the graphics chip' ), isProcessor, gpu );
+		assert.doesNotMatch( stdout, /graphics driver/ );
+
+	}
+
+} );
+
 test( 'a page that crashes and a window that closes still give the answer up to then', { skip }, () => {
 
 	const crash = run( 'crash' ), closed = run( 'closed' );

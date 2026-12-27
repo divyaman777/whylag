@@ -245,7 +245,9 @@ async function whyNothing( browser, pages, isFirefox ) {
 
 function print( { pages, notes, browser }, { json, headless } ) {
 
-	const isDrawnByProcessor = pages.some( ( x ) => /swiftshader|llvmpipe|software/i.test( x.report.gpu ) );
+	// The recorder knows the names of these "chips". Its text then says more than without a name.
+
+	const isDrawnByProcessor = pages.some( ( { report } ) => inPlainWords( report ) !== inPlainWords( report, { headless: true } ) );
 	notes = [ ...notes, headless ? `Recorded without a window${ isDrawnByProcessor ? ', and the processor did the work of the graphics chip' : '' }, so these numbers do not stand for real players.` : '' ].filter( Boolean );
 
 	// \x9b and its neighbours are commands for some terminals. JSON leaves them as they are.

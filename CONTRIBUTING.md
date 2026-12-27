@@ -28,7 +28,7 @@ npm test
 | `npm run test:browser -- firefox all` | The right answer for pages with a known problem | The same, a graphics chip, and a visible window. Leave the computer alone meanwhile |
 | `npm run test:warmup` | The warm-up for three.js: counts the shaders of a small game and compares its pictures | Chrome or Firefox, and a graphics chip. About 12 minutes per browser. How to run only a part: see the top of `test/three-warmup/warmup.test.mjs` |
 
-GitHub runs the first three for every change. The other two need a real computer: run `test:browser` before and after you change how something is measured, and `test:warmup` after a change in `src/three-warmup.js`.
+GitHub runs the first three for every change of the code. The other two need a real computer: run `test:browser` before and after you change how something is measured, and `test:warmup` after a change in `src/three-warmup.js`.
 
 ## Rules
 

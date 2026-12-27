@@ -280,7 +280,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	// moment the page saw that the picture was finished. The page only knows for certain that it waited for the GPU. The truth is somewhere in
 	// between, and the middle keeps the largest possible mistake small.
 
-	const least = ( f ) => Math.min( f.dt, Math.max( f.exact ? f.lag : 0, f.waited ) + f.readWait ), most = ( f ) => Math.max( least( f ), Math.min( f.dt, f.end - f.drewAt ) );
+	const least = ( f ) => Math.min( f.dt, Math.max( f.exact ? f.lag : 0, f.waited, f.busy ) + f.readWait ), most = ( f ) => Math.max( least( f ), Math.min( f.dt, f.end - f.drewAt ) );
 	const gpuTime = ( list, busy = ( f ) => ( least( f ) + most( f ) ) / 2 ) => isLimit( list ) ? pace( list ) : average( list.map( busy ) );
 
 	// If the page and the GPU both had nothing to do, the screen or the game itself sets the pace. Then a frame takes as long without the GPU's work.

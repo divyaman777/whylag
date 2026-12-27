@@ -757,6 +757,50 @@ test( 'a page that is always stopped at the same call waits for the GPU, also if
 
 } );
 
+// JavaScript between two draw calls looks like a stop from outside, and two older pictures are open here as well. The GPU is the limit all the same, but
+// a faster one gains only the time that the page has left.
+
+for ( const like of [ 'chrome', 'firefox' ] ) for ( const eager of [ false, true ] ) test( `JavaScript between draw calls is no waiting, however slow the GPU is (${ like }${ eager ? ', late frames' : '' })`, async () => {
+
+	for ( const [ script, uniforms, commands ] of [ [ 25 ], [ 30 ], [ 34 ], [ 37 ], [ 0, 5, 2700 ], [ 20, 5, 2700 ] ] ) {
+
+		start( { like, eager, refresh: 1000 / 165, ahead: 2, left: 2, commands } );
+		browser.cost.pixels = 40 / 400;
+		browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) browser.busy( script ); for ( let u = 0; u < uniforms; u ++ ) gl.uniform1f(); triangle( gl ); } } );
+		await browser.run( 1000 );
+		await record( 4000 );
+		const name = `${ script } ms${ uniforms ? ', and the browser stops the page inside of calls' : '' }`;
+		assert.equal( scope.report().main, 'gpu', name );
+		near( shareOf( 'gpu' ), ( 40 - script ) / 40, 0.02, name );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// As measured in Chrome: the next frame function begins at once, and only timers run before it. The messages come one frame late, and the older picture is
+// finished by then.
+
+test( 'a page that is stopped inside of calls waits for the GPU, also if the looks at the GPU come late', async () => {
+
+	for ( const [ between, after ] of [ [ 0, 5 ], [ 15, 5 ], [ 0, 20 ] ] ) {
+
+		start( { refresh: 1000 / 60, ahead: 3, left: 0, commands: 2700, eager: true, mail: true } );
+		browser.cost.pixels = 50 / 400;
+		browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 200 ) browser.busy( between ); for ( let u = 0; u < 5; u ++ ) gl.uniform1f(); triangle( gl ); } browser.busy( after ); } );
+		await browser.run( 1000 );
+		await record( 4000 );
+		assert.equal( scope.report().main, 'gpu' );
+		near( shareOf( 'gpu' ), ( 50 - between - after ) / 50, 0.02, 'the GPU' );
+		near( shareOf( 'script' ), 0, 0.02, 'JavaScript' );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
 test( 'a page that Firefox holds after the frame function waits for the GPU, but slow layout does not', async () => {
 
 	const play = async ( cost, options = {} ) => {
@@ -834,7 +878,9 @@ test( 'in a timer, what was measured between two draw calls is no pause either',
 
 } );
 
-test( 'draw calls are timed only now and then, which costs ten times as much as counting them', async () => {
+// This costs five times as much as the calls themselves.
+
+test( 'every call is timed only now and then, and never during a test of the GPU', async () => {
 
 	const games = {
 		'the browser always stops the page at a uniform': [ 'gpu', { refresh: 6, ahead: 4, commands: 1400, left: 2 }, 60 / 400, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { gl.uniform1f(); triangle( gl ); } } ],
@@ -846,17 +892,19 @@ test( 'draw calls are timed only now and then, which costs ten times as much as 
 
 		start( options );
 		browser.cost.pixels = pixels;
-		browser.play( work );
-		await browser.run( 5000 );
-		const { now } = performance, before = scope.report().frames;
-		let clock = 0;
-		performance.now = () => { clock ++; return now.call( performance ); };
-		await browser.run( 15000 );
-		performance.now = now;
-		const r = scope.report(), frames = r.frames - before;
+		const { uniform1f } = browser.context;
+		let frames = 0, timed = 0, isTesting = false, tested = 0;
+		browser.play( ( i, gl ) => { frames ++; if ( gl.uniform1f !== uniform1f ) { if ( isTesting ) tested ++; else timed ++; } work( i, gl ); } );
+		await browser.run( 60000 );
+		const r = scope.report();
 		assert.equal( r.main, main, name );
 		assert.ok( ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ].share > 0.8, name );
-		assert.ok( frames > 200 && clock / frames < 300, `${ name }: the clock was asked ${ ( clock / frames ).toFixed( 0 ) } times per frame, for 400 draw calls` );
+		assert.ok( frames > 800 && timed > 20 && timed / frames < 0.06, `${ name }: ${ timed } of ${ frames } frames` );
+		isTesting = true;
+		scope.testGpu( { seconds: 0.3, rounds: 1 } ).catch( () => {} ).finally( () => { isTesting = false; } );
+		await browser.run( 20000 );
+		assert.equal( isTesting, false );
+		assert.ok( tested <= 1, `${ name }: ${ tested } frames during the test` );
 		scope.stop();
 		browser.close();
 

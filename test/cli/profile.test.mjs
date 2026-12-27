@@ -74,3 +74,13 @@ test( 'the profile of another page', () => {
 	assert.equal( busiest( fromFirefox( { meta: { categories: [] }, processes: [ { threads: [ { stringTable: [] } ] } ] } ), clock, [ [ 0, 60 ] ] ), null );
 
 } );
+
+test( 'a function in WebAssembly has the same name and place in both browsers', () => {
+
+	const [ chrome ] = fromChrome( { nodes: [ { id: 1, callFrame: { functionName: 'Physics::FindPaths(int)', scriptId: '9', url: 'http://game/game.wasm', lineNumber: 0, columnNumber: 36 } } ], startTime: 0, samples: [], timeDeltas: [] } ).calls;
+	const [ firefox ] = fromFirefox( { meta: { categories: [] }, processes: [ { threads: [ { stringTable: [ 'Physics::FindPaths(int) (http://game/game.wasm:36)', 'stutterscopeClock' ], stackTable: { schema: { prefix: 0, frame: 1 }, data: [ [ null, 0 ] ] },
+		frameTable: { schema: { location: 0, category: 1 }, data: [ [ 0, 0 ] ] }, samples: { schema: { stack: 0, time: 1 }, data: [] } } ] } ] } ).calls;
+	assert.deepEqual( firefox, { name: 'Physics::FindPaths(int)', file: 'http://game/game.wasm', line: 1, column: 37, parent: - 1, kind: 'page' } );
+	assert.deepEqual( chrome, firefox );
+
+} );

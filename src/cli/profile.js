@@ -52,6 +52,12 @@ export function fromFirefox( { meta, processes } ) {
 
 		const f = frameTable.data[ entry[ stack.frame ] ], text = stringTable[ f[ frame.location ] ], category = f[ frame.category ], parent = entry[ stack.prefix ] ?? - 1;
 		const [ , name = '', file, line, column ] = text.match( /^(?:(.*) \()?(.+?):(\d+):(\d+)\)?(?:\[\d+\])?$/s ) ?? [];
+
+		// In WebAssembly there is only one number, the place in the file. Chrome calls it a column in line 1, and counts from 1.
+
+		const wasm = text.match( /^(.*) \((\w+:\/\/.+):(\d+)\)$/s );
+		if ( file === undefined && wasm !== null ) return { name: wasm[ 1 ], file: wasm[ 2 ], line: 1, column: 1 + Number( wasm[ 3 ] ), parent, kind: 'page' };
+
 		if ( file === undefined || file === 'self-hosted' ) return { name: name || text, file: '', line: 0, column: 0, parent, kind: text.startsWith( '0x' ) ? 'address' : category === gc ? 'gc' : category === idle ? 'idle' : 'browser' };
 		return { name, file, line: + line, column: + column, parent, kind: file === OURS || /^(chrome|resource):/.test( file ) ? 'ours' : 'page' };
 

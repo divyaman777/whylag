@@ -34,7 +34,8 @@ const files = {
 	'/worker': toWorker( '/worker.js' ),
 	'/worker.js': `onmessage = ( { data: canvas } ) => { ${ slow } };`,
 	'/script': page( `const canvas = document.getElementById( 'c' ); ${ slow }` ),
-	'/timer': game( `setInterval( function readLevel() { ${ work( 120 ) } }, 300 );` ),
+	'/timer': game( `WebAssembly.instantiateStreaming( fetch( '/level.wasm' ) ).then( ( { instance: { exports: { readLevel } } } ) => {
+		setInterval( () => { const end = performance.now() + 120; while ( performance.now() < end ) readLevel( 100000 ); }, 300 ); } );` ),
 	'/gpu': slowGpu(),
 	'/gpu-fails': slowGpu( "scope.testGpu = () => Promise.reject( new Error( 'Not today' ) );" ),
 	'/gpu-hangs': slowGpu( 'scope.testGpu = () => new Promise( () => {} );' ),
@@ -53,7 +54,12 @@ const files = {
 	'/own': game( "window.stutterscope = 'mine'; window.stutterscopeOptions = 'mine'; setTimeout( () => { document.title = stutterscope + stutterscopeOptions; }, 500 );" )
 };
 
+// ( func $readLevel ( export "readLevel" ) ( param i32 ) loop local.get 0 i32.const 1 i32.sub local.tee 0 br_if 0 end ), with its name
+
+const wasm = Buffer.from( '0061736d0100000001050160017f0003020100070d0109726561644c6576656c00000a10010e000340200041016b22000d000b0b0013046e616d65010c010009726561644c6576656c', 'hex' );
+
 const special = {
+	'/level.wasm': ( q, r ) => r.writeHead( 200, { 'content-type': 'application/wasm' } ).end( wasm ),
 	'/redirect': ( q, r ) => r.writeHead( 302, { location: '/game' } ).end(),
 	'/circle': ( q, r ) => r.writeHead( 302, { location: '/circle' } ).end(),
 	'/file-to-save': ( q, r ) => r.writeHead( 200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="a.zip"' } ).end( 'x' ),

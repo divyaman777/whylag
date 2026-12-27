@@ -58,7 +58,15 @@ setInterval( () => { stood = Math.max( stood, Date.now() - tick ); tick = Date.n
 
 async function run( ...all ) {
 
-	for ( let i = 0; ; i ++ ) { stood = 0; const result = await runOnce( ...all ); if ( stood < 1000 || i === 4 ) return result; }
+	for ( let i = 0; ; i ++ ) {
+
+		stood = 0;
+		const result = await runOnce( ...all ).catch( ( error ) => error );
+		if ( stood >= 1000 && i < 4 ) continue;
+		if ( result instanceof Error ) throw result;
+		return result;
+
+	}
 
 }
 
@@ -229,12 +237,12 @@ for ( const name of names ) {
 
 		} );
 
-		await t.test( 'in a timer, as text', async () => {
+		await t.test( 'in a timer and in WebAssembly, as text', async () => {
 
 			const x = await run( name, [ `${ server.at }/timer`, '--seconds', '2' ] );
 			assert.equal( x.code, 0, x.err );
 			assert.match( x.out, /The page was busy outside its frame function/ );
-			assert.match( x.out, /\nThese functions took the most time in the slow frames:\n +\d+%  readLevel  timer:\d+:\d+/ );
+			assert.match( x.out, /\nThese functions took the most time in the slow frames:\n +\d+%  readLevel  level\.wasm:1:\d+\n/ );
 
 		} );
 

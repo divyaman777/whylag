@@ -209,7 +209,7 @@ function describe( functions, slow ) {
 	const short = ( file ) => file.replace( /[?#].*/s, '' ).split( '/' ).pop() || file; // three.module.js
 	const lines = functions.filter( ( x, i ) => i === 0 || ( i < 8 && x.share >= 0.03 ) ).map( ( { name, file, line, column, share, mostly } ) =>
 		`${ String( Math.round( 100 * share ) ).padStart( 3 ) }%  ${ name.slice( 0, 80 ) }${ file === '' ? '' : `  ${ short( file ) }:${ line }:${ column }` }${ mostly === null ? '' : `, mostly in ${ mostly }` }` );
-	if ( functions[ 0 ].column > 500 ) lines.push( 'This code is minified. Run the development version of the game to see the real names.' );
+	if ( functions[ 0 ].column > 500 ) lines.push( 'If these names tell you nothing, the game was built without them. A development version shows the real ones.' ); // minified, or WebAssembly
 	return [ `These functions took the most time in the ${ slow ? 'slow' : 'usual' } frames:`, ...lines ].join( '\n' );
 
 }

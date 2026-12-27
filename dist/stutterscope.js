@@ -485,6 +485,7 @@ const FEW_DRAWS = 100, FEW_VERTICES = 1e5; // Every GPU for games does this in a
 const SKIPPED = 2.5, SKIP = 10; // times the usual, milliseconds. If the page had nothing to do for so long, the browser has skipped at least one picture.
 const STAGES = 2; // of the browser's graphics side
 const ALIKE = 1.25; // Two stops are about as long if one takes at most so many times as long as the other.
+const TIMING = 0.00025, AGREE = 0.1; // milliseconds that it takes to time a call; parts of a pause. See findStops()
 const STREAK = 10, ALWAYS = 0.8, NEVER = 0.1; // frames, and parts of their time. See findStops()
 const WAITING = 0.03; // of a frame. If the page waited for less than this, it did not wait for the GPU.
 const LIMITED = 0.15; // The GPU counts as the limit of a frame if it had nothing to do for less than this part of it.
@@ -556,7 +557,7 @@ const HINTS = {
 	data: ( n ) => `These frames also sent about ${ count( n ) } MiB each to the GPU, and that can be the reason. testGpu() measures whether pixels, geometry, draw calls or this data matters.`,
 	orders: ( n ) => `These frames had about ${ count( n ) } draw calls. Merge objects that share a material or use instancing first. If that is not enough, record a CPU profile. testGpu() measures whether the GPU limits the game as well.`,
 	objects: ( n ) => `These frames drew about ${ count( n ) } objects, and that can be the reason. testGpu() measures whether pixels, geometry or the number of objects matters.`,
-	afterwards: ( n ) => `Most of it came directly after the frame function. These frames had about ${ count( n ) } draw calls, and the browser has to work them off there. Merge objects that share a material or use instancing first.`,
+	afterwards: ( n ) => `Most of it came directly after the frame function. These frames had about ${ count( n ) } draw calls, and the browser has to work them off there. Merge objects that share a material or use instancing first. testGpu() measures whether the GPU limits the game as well.`,
 	shader: mixed( 'shader' ), building: mixed( 'building' ), pipeline: mixed( 'pipeline' ),
 	blind: () => 'The page was idle, but WebGL 1 does not show whether the GPU was busy. testGpu() finds out.'
 };
@@ -736,7 +737,9 @@ function findExtras( frames, now, before = 0 ) {
  * same outside the frame function, `f.heldStops` directly after it. From outside they look like work of the page.
  *
  * In some frames every single call was timed, see plan() in diagnose.js. There it is known: what was inside of the calls was waiting, and the rest was
- * work. The other frames with a pause of about the same length are like the nearest one of those. `known`: such frames from before.
+ * work. The other frames with a pause of about the same length are like the nearest one of those. Timing very many calls takes long itself, so the page
+ * waits that much less in one of these frames, or more in the next. That counts only if all of them agree: if other programs keep the computer busy,
+ * they interrupt the page inside of calls too. `known`: such frames from before.
  *
  * If no frame like that was timed, for example because such a pause came only once, there are two other proofs. Both need a page that did not wait
  * anywhere else, because otherwise it had time left for this work.
@@ -752,12 +755,12 @@ function findExtras( frames, now, before = 0 ) {
  */
 function findStops( frames, known = [] ) {
 
-	const isTimed = ( f ) => f.timed !== null && f.timed >= f.orders; // some games keep the browser's functions and call them directly
+	const isTimed = ( f ) => f.timed > 0 && f.untimed === 0; // some games keep the browser's functions and call them directly
 	const timed = known.filter( isTimed ), proven = [], tight = new Set(), row = { dt: 0, busy: 0, behind: 0, free: 0 };
 	let before = 0; // older pictures that were open after the last frame function
 
 	const freeOf = ( f ) => f.waited + f.idle + f.readWait + f.uploadWait;
-	const isAlike = ( a, b ) => a <= ALIKE * b && b <= ALIKE * a;
+	const isAlike = ( a, b, more = 0 ) => ( a <= ALIKE * b && b <= ALIKE * a ) || Math.abs( a - b ) <= more;
 
 	const count = ( f, sign ) => {
 
@@ -793,12 +796,15 @@ function findStops( frames, known = [] ) {
 
 	// Which part of its pauses a frame spent waiting
 
+	const partIn = ( f ) => Math.min( 1, ( f.stopped + f.strayStopped ) / ( f.pauses + f.strayPauses ) );
+	const parts = timed.map( partIn ), agree = Math.max( ...parts ) - Math.min( ...parts ) < AGREE;
+
 	const partOf = ( f ) => {
 
 		if ( f.pause === 0 ) return 0;
 		let best = null;
-		for ( const x of timed ) if ( isAlike( x.pause, f.pause ) && ( best === null || Math.abs( x.t - f.t ) < Math.abs( best.t - f.t ) ) ) best = x;
-		return best === null ? Number( isProven( f.pause ) ) : Math.min( 1, ( best.stopped + best.strayStopped ) / ( best.pauses + best.strayPauses ) );
+		for ( const x of timed ) if ( isAlike( x.pause, f.pause, agree ? TIMING * x.timed : 0 ) && ( best === null || Math.abs( x.t - f.t ) < Math.abs( best.t - f.t ) ) ) best = x;
+		return best === null ? Number( isProven( f.pause ) ) : partIn( best );
 
 	};
 
@@ -1628,9 +1634,11 @@ function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangle
 	const few = withoutDrawsMs === null && unsure === false && left > DRAW_MS * draws, rest = few ? DRAW_MS * draws : left;
 
 	// Work for the GPU that belongs neither to the draw calls nor to the picture, such as new data. If the GPU was not the limit in the last step any more,
-	// nobody saw how long it takes: no time at all if the recorder knows of none, or else about half of the frame.
+	// nobody saw how long it takes: no time at all if the recorder knows of none, or else about half of the frame. HTML effects that change by themselves
+	// go on without a new picture. But the step without effects still did all of this work, so it takes no longer than a frame there.
 
-	const hasWork = recorded > 0.5 || dispatches > 0 || bytes >= MIB, extra = withoutPictureMs === null ? null : limitedWithoutPicture ? withoutPictureMs : hasWork ? withoutPictureMs / 2 : 0;
+	const hasWork = recorded > 0.5 || dispatches > 0 || bytes >= MIB;
+	const extra = withoutPictureMs === null ? null : Math.min( withoutEffectsMs ?? Infinity, limitedWithoutPicture ? withoutPictureMs : hasWork ? withoutPictureMs / 2 : 0 );
 	const all = few ? left - rest : known === false ? null : limitedWithoutDraws ? gain( gpuMs[ 3 ] ) : Math.min( gain( gpuMs[ 3 ] ), Math.max( geometry, drawing ) );
 
 	// What the browser needs to show a picture. The GPU is busy with that as well, but the game cannot always see it. Without it, a frame takes as long
@@ -1788,6 +1796,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	const plans = [], asking = []; // when the last beats should have come; pieces of work for which the answer is on its way, see askNow()
 	let calls = 0, lastDraw = 0, inside = 0, insideThen = 0, shortest = Infinity, crowd = 0, isDrawing = false; // see drew()
 	let timing = 0, caught = 0, patience = ROUND, roundStart = 0, nextRound = 0; // see plan()
+	let depth = 0, nested = 0; // see closely()
 	const closer = createPatches();
 	let copyStart = 0, copyFrom = 0, copyUntil = 0; // see copyAgain(): when the graphics process began to copy, until when this is counted already, when it will be ready
 
@@ -1805,8 +1814,9 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	//   Waiting       waited: the page had nothing to do, the GPU had. idle: both had nothing to do. readWait, uploadWait, pauses, strayPauses,
 	//                 stood: time in which the browser may have kept the page waiting for the GPU inside questions, inside uploads, between draw
 	//                 calls, the same outside the frame function, and directly after the frame function. Safari always does the last one in WebGPU,
-	//                 for the others see held. pause: the longest of the pauses. stopped: the longest time inside a single draw call or upload.
-	//                 stops, strayStops, heldStops: which part of pauses, strayPauses and held was such a wait, see findStops().
+	//                 for the others see held. pause: the longest of the pauses. stops, strayStops, heldStops: which part of pauses, strayPauses and
+	//                 held was such a wait, see findStops(). timed: if every call was timed in this frame, how many (or else null), untimed: how many
+	//                 draw calls could not be. stopped, strayStopped: how long the page was inside of those that took long.
 	//   The GPU       busy: how long it was at work for certain, see working(). behind: it still had older work after the frame function. older: how
 	//                 many older frames, only in Chrome. marked: the browser will tell when it has finished this frame, which was ordered at `sent`.
 	//                 end: when it had. lag: how long that took. exact: the page was idle then, so the time is right. finished: how many frames
@@ -1820,7 +1830,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	//   This tool     hidden: not to be counted. test: from testGpu(). old: from before the last reset(). building, sending, stalled, blocked,
 	//                 drawing, mixed, single: see findExtras().
 
-	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, timed: timing > 0 ? 0 : null, stopped: 0, strayStopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
+	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, timed: timing > 0 ? 0 : null, untimed: 0, stopped: 0, strayStopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
 		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false } );
 
 	// Pipelines that are being built while the page goes on. Firefox and Safari build them one after the other with drawing, so one is enough to
@@ -2038,7 +2048,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( target !== undefined ) work( target );
 		if ( frame.drew === false ) { frame.drew = true; frame.drewAt = now(); }
 		frame.draws += draws;
-		if ( draws > 0 ) frame.orders ++;
+		if ( draws > 0 ) { frame.orders ++; if ( timing > 0 && depth === 0 ) frame.untimed ++; }
 		frame.vertices += vertices || 0;
 
 		if ( inCallback === false ) {
@@ -2067,19 +2077,31 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
+	// These can call each other: other tools put functions of their own in between, and somebody may have kept one from an earlier round. So each one
+	// counts without the others inside of it (`nested`).
+
 	const closely = ( original ) => function () {
 
 		if ( timing === 0 || inner ) return original.apply( this, arguments ); // the game may have kept this function
-		const start = now(), then = inside, result = original.apply( this, arguments ), ms = now() - start - inside + then;
-		frame.timed ++;
-		if ( ms > STOP ) frame[ inCallback ? 'stopped' : 'strayStopped' ] += ms;
-		return result;
+		const others = nested, then = inside, start = now();
+		nested = 0;
+		depth ++;
+
+		try { return original.apply( this, arguments ); } finally {
+
+			const ms = now() - start - inside + then, own = ms - nested;
+			nested = others + ms;
+			depth --;
+			frame.timed ++;
+			if ( own > STOP ) frame[ inCallback ? 'stopped' : 'strayStopped' ] += own;
+
+		}
 
 	};
 
 	const plan = ( t ) => { // between two frames
 
-		const isPause = frame.pause > 0;
+		const isPause = frame.pause > 0, isLong = t - last > low; // a game that runs well needs no explanation
 
 		if ( timing > 0 ) {
 
@@ -2093,7 +2115,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 			closer.restore();
 			nextRound = t + Math.max( REST, ( t - roundStart ) / EFFORT );
 
-		} else if ( isPause && t >= nextRound && endTest === null ) {
+		} else if ( isPause && isLong && t >= nextRound && endTest === null ) {
 
 			timing = patience;
 			caught = 0;
@@ -2147,6 +2169,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const contextOfExtension = new WeakMap(), extensions = new Set(), known3d = new WeakSet(); // extensions: the prototypes. known3d: contexts whose extensions are known
 	const contextOf = ( x ) => x?.isContextLost === undefined ? contextOfExtension.get( x ) : x;
+	const drawingWith = ( gl ) => { if ( gl !== context && gl?.isContextLost !== undefined ) context = gl; return gl; }; // a call without its context fails in the browser as well
 
 	const watchExtension = ( gl, extension ) => {
 
@@ -2208,9 +2231,9 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		} );
 
 		for ( const name of GL_UPLOADS ) upload( G, name, copyTimes.gl );
-		for ( const name of GL_FILLS ) replace( G, name, ( original ) => function () { drew( context = this, 0, 0 ); return original.apply( this, arguments ); } );
+		for ( const name of GL_FILLS ) replace( G, name, ( original ) => function () { drew( drawingWith( this ), 0, 0 ); return original.apply( this, arguments ); } );
 		for ( const name of GL_COPIES ) replace( G, name, ( original ) => function () { work( this ); return original.apply( this, arguments ); } );
-		watchDraws( G, ( gl ) => context = gl );
+		watchDraws( G, drawingWith );
 
 		replace( G, 'getExtension', ( original ) => function () { const extension = original.apply( this, arguments ); watchExtension( this, extension ); return extension; } );
 
@@ -2530,7 +2553,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	//
 	// If Chrome stops the page inside of a call, only timers run before the next frame function, and every message comes one frame late. But there,
 	// the news about a fence waits in the queue of the timers, behind the last question. So the timer from before the work, which comes after it, has
-	// fresh news already, though not about what was ordered meanwhile.
+	// fresh news already, though not about what was ordered meanwhile. Nobody has checked this order in workers, so it counts only in pages.
 
 	const decide = ( f, until ) => {
 
@@ -2600,7 +2623,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( itsRound === round ) due --;
 		if ( which === 0 ) return;
 		const work = asking.find( ( x ) => x.itsRound === itsRound ), webgpu = waiting.length > 0 && waiting[ 0 ].sync === null;
-		if ( which === 5 ) { if ( kind === 'chrome' && webgpu === false && work !== undefined && waiting[ 0 ]?.frame.t < work.frame.t ) decide( work.frame, work.end ); return; }
+		if ( which === 5 ) { if ( kind === 'chrome' && page && webgpu === false && work !== undefined && waiting[ 0 ]?.frame.t < work.frame.t ) decide( work.frame, work.end ); return; }
 		if ( which === 2 ) post( 3, itsRound );
 		if ( which === 3 ) asking.splice( asking.indexOf( work ), 1 ); else if ( -- work.left > 0 || webgpu ) return;
 		if ( webgpu && sleepy ) { if ( itsRound === round ) beats = 2; return; }
@@ -2755,7 +2778,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 			gpuName = [ device.adapterInfo.vendor, device.adapterInfo.architecture, device.adapterInfo.description ].filter( Boolean ).join( ' ' );
 
-		} else if ( context?.isContextLost?.() === false ) { // it may be something else after a wrong call of the game
+		} else if ( context?.isContextLost() === false ) {
 
 			inner = true;
 			gpuName = String( context.getParameter( context.RENDERER ) );
@@ -2788,9 +2811,10 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	const clock = () => running ? now() : stopped;
 	const lastMarked = ( list, to ) => { for ( let i = to - 1; i >= 0; i -- ) if ( list[ i ].marked ) return list[ i ]; };
 
-	// If every call is timed, the frame takes longer. That is not the game's fault, so these frames are left out, unless they are long anyway.
+	// If every call is timed, the frame takes longer. That is not the game's fault, so these frames are left out, unless this is only a small part of
+	// them, or they would have been slow all the same: the timing often begins in the middle of a stutter.
 
-	const isDistorted = ( f ) => f.timed !== null && SWITCH + f.timed * TIMED > 0.1 * f.dt;
+	const isDistorted = ( f ) => { const more = SWITCH + f.timed * TIMED; return f.timed !== null && more > 0.1 * f.dt && f.dt - more <= slow; };
 
 	/** `seconds`: only the last part of the recording. `wanted`: its frames, `all`: some before them as well. */
 	const recorded = ( seconds = Infinity ) => {

@@ -3,19 +3,20 @@
  */
 
 import fs from 'node:fs';
-import { addresses, didNotOpen } from './address.js';
+import { addresses, answer, didNotOpen, isQuestion } from './address.js';
+import { framesOf, gpuTestOf, inPlainWords, NO_USE, pageOf, quoted, whyNot, wrongOf } from './answers.js';
 import { findBrowser } from './browsers.js';
 import { openChrome } from './chrome.js';
 import { openFirefox } from './firefox.js';
 import { NO_SCREEN } from './launch.js';
 import { HELP, parse, Problem } from './options.js';
 import { busiest, FRAMES, inWords } from './profile.js';
-import { ABILITIES, RESET, SNAPSHOT, testGpu, WRONG_PAGE } from './recorder.js';
+import { ABILITIES, isFine, RESET, SNAPSHOT, testGpu, WRONG_PAGE } from './recorder.js';
 
 const VERSION = JSON.parse( fs.readFileSync( new URL( '../../package.json', import.meta.url ), 'utf8' ) ).version;
-const HIDDEN = 'Recorded without a window, so these numbers do not stand for real players.';
 const REPORT = 'Please report it: https://github.com/divyaman777/stutterscope/issues';
 const SLOW = 50; // milliseconds, from here on the recorder calls a frame slow
+const PATIENCE = 30; // seconds for a page that stands still when the recording ends
 
 const sleep = ( seconds ) => new Promise( ( resolve ) => setTimeout( resolve, 1000 * seconds ) );
 const spell = ( seconds ) => `${ seconds } second${ seconds === 1 ? '' : 's' }`;
@@ -23,8 +24,9 @@ const spell = ( seconds ) => `${ seconds } second${ seconds === 1 ? '' : 's' }`;
 // Pages choose some of these words themselves. They must not be able to send commands to the terminal.
 
 const plain = ( text ) => String( text ).replace( /[\0-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '' );
-const write = ( stream, text ) => new Promise( ( resolve ) => stream.write( text + '\n', resolve ) );
+const write = ( stream, text ) => new Promise( ( resolve ) => stream.write( text + '\n', resolve ) ); // gives the error, if there is one
 const say = ( text ) => write( process.stderr, plain( text ) );
+const later = ( seconds, text ) => setTimeout( () => say( text ), 1000 * seconds );
 
 /** @return {Promise<number>} The exit code. The help explains it. */
 export async function main( args ) {
@@ -37,7 +39,8 @@ export async function main( args ) {
 		if ( options.help || options.version ) { await write( process.stdout, options.help ? HELP : VERSION ); return 0; }
 
 		const result = await play( options );
-		await write( process.stdout, print( result, options ) );
+		const error = await write( process.stdout, print( result, options ) );
+		if ( error && error.code !== 'EPIPE' ) throw new Problem( `The answer could not be written: ${ error.message }.` );
 		if ( result.pages.some( ( x ) => x.report.error ) ) throw new Problem( `The recording ended early because of a mistake in this tool. The numbers up to then are right. ${ REPORT }` );
 		return 0;
 
@@ -82,7 +85,7 @@ async function play( { address, seconds, skip, browser: wanted, flags, headless,
 
 		const over = browser.over.then( ( why ) => { throw new Problem( `${ why } before there was an answer.` ); } );
 		over.catch( () => {} );
-		await Promise.race( [ open( browser, list ), stopped, over ] );
+		await Promise.race( [ open( browser, list, { hasWindow: headless === false } ), stopped, over ] );
 		say( `Recording for ${ spell( skip + seconds ) } in ${ found.name }.${ headless ? '' : ' Play the game in the new window and keep it visible.' }` );
 		return { ...await record( browser, { seconds, skip, stop, isFirefox: found.isFirefox } ), browser: browser.version };
 
@@ -91,24 +94,26 @@ async function play( { address, seconds, skip, browser: wanted, flags, headless,
 }
 
 /** Opens the first of these addresses that works. */
-export async function open( browser, list ) {
+export async function open( browser, list, { hasWindow = false } = {} ) {
 
 	const problems = [];
 
 	for ( const address of list ) {
 
+		let wrong, problem;
+
 		try {
 
 			await browser.go( address );
-
-			// Some hosts answer 404 and send the game all the same. So the page gets a moment to show a canvas.
-
-			let wrong;
-			for ( let i = 0; i < 4 && ( i === 0 || wrong !== undefined ); i ++ ) { if ( i > 0 ) await sleep( 0.5 ); [ wrong ] = await browser.ask( WRONG_PAGE ); }
+			for ( let i = 0; i < 4 && ( i === 0 || wrong?.why === 'ERR_ABORTED' ); i ++ ) { if ( i > 0 ) await sleep( 0.5 ); wrong = wrongOf( ( await browser.ask( WRONG_PAGE ) )[ 0 ] ); }
 			if ( wrong === undefined ) return;
-			problems.push( didNotOpen( address, wrong ) );
+			problem = didNotOpen( address, wrong.why );
 
-		} catch ( problem ) { problems.push( problem ); }
+		} catch ( error ) { problem = error; }
+
+		if ( await getsBetter( browser, address, problem.why, { hasWindow, hasCode: wrong?.hasCode } ) ) return;
+		problems.push( problem );
+		if ( problem.why > 400 ) break; // this is the right server. Many say 400 to http where they expect https.
 
 	}
 
@@ -116,13 +121,45 @@ export async function open( browser, list ) {
 
 }
 
+/** Some hosts answer 404 and send the game all the same. Others want a login first, or check the browser. So such a page gets time to become the game. */
+async function getsBetter( browser, address, why, { hasWindow, hasCode } ) {
+
+	const asks = isQuestion( address, why ), person = hasWindow && ( asks || [ 401, 403, 429, 503 ].includes( why ) ), end = Date.now() + 1000 * ( person ? 120 : hasCode ? 10 : 0 );
+	if ( person ) say( `Attention: ${ asks ? 'the browser asks first whether to open this page, probably because it has no https. Read it in the window and decide there. If you open the page, the recording starts.'
+		: `${ answer( why ) } If the page wants you to log in, or checks your browser, do that in the window. The recording starts after that.` }` );
+	else if ( hasCode ) say( `Attention: ${ answer( why ) } The page has 10 seconds to show a game all the same.` );
+
+	while ( Date.now() < end ) {
+
+		await sleep( 0.5 );
+		const answers = await browser.ask( isFine( new URL( address ).host ) );
+		if ( answers.includes( true ) ) return true;
+		if ( asks && answers.includes( false ) ) return false;
+
+	}
+
+	return false;
+
+}
+
 async function record( browser, { seconds, skip, stop, isFirefox } ) {
 
 	const pages = new Map(); // every page keeps its last state, also when it is gone
-	let note = '', cost = 0;
+	let note = '', cost = 0, isChanged = false;
 
-	const look = async ( how ) => { for ( const x of await browser.ask( SNAPSHOT, how ) ) { cost = pages.has( x.id ) ? x.ms : 0; pages.set( x.id, x ); } }; // the first time is always slow
+	const look = async ( how ) => {
 
+		for ( const x of ( await browser.ask( SNAPSHOT, how ) ).map( pageOf ) ) {
+
+			if ( x === null ) { isChanged = true; continue; }
+			cost = pages.has( x.id ) ? x.ms : 0; // the first time is always slow
+			pages.set( x.id, x );
+
+		}
+
+	};
+
+	const noAnswer = () => note.startsWith( 'Stopped' ) ? 130 : 1;
 	const begun = Date.now(), past = () => ( Date.now() - begun ) / 1000;
 	const ended = Promise.race( [ stop, browser.over ] ).then( ( why ) => { note = `${ why } after ${ spell( Math.round( past() ) ) }.`; return true; } );
 
@@ -137,16 +174,32 @@ async function record( browser, { seconds, skip, stop, isFirefox } ) {
 	};
 
 	await wait( skip );
+	if ( note !== '' ) throw new Problem( `${ note } The first ${ spell( skip ) } are left out (--skip), so there is no answer.`, noAnswer() );
 	if ( skip > 0 ) await browser.ask( RESET );
 	await wait( seconds, look );
-	await look( { force: true, silent: () => { note ||= 'The page does not answer any more. Its code may be stuck in an endless loop.'; } } );
+
+	// If the game stands still just now, that belongs into the answer. It is only known when it goes on. After Ctrl+C nobody wants to wait for long.
+
+	const last = async ( limit ) => {
+
+		let isSilent = false;
+		await look( { force: true, limit, silent: () => { isSilent = true; } } );
+		return isSilent ? `The page has not answered for ${ spell( limit ) }, so the end is missing here. Its code may be stuck in an endless loop.` : '';
+
+	};
+
+	let hint = note === '' ? later( 3, `The page does not answer at the moment. It has ${ spell( PATIENCE ) } to go on. Ctrl+C ends that.` ) : null;
+	const silence = await ( note === '' ? Promise.race( [ last( PATIENCE ), ended.then( () => last( 3 ) ) ] ) : last( 3 ) );
+	clearTimeout( hint );
+	note = [ note, silence ].filter( Boolean ).join( ' ' );
 
 	const drawn = [ ...pages.values() ].filter( ( x ) => x.report.drawnFrames > 0 ).sort( ( a, b ) => b.report.drawnFrames - a.report.drawnFrames );
 	const broken = [ ...pages.values() ].find( ( x ) => x.report.error );
-	if ( drawn.length === 0 && broken ) throw new Error( broken.report.error.split( '\n' )[ 0 ] );
-	if ( drawn.length === 0 ) throw new Problem( note !== '' ? `${ note } Nothing had been drawn until then.` : await whyNothing( browser, [ ...pages.values() ], isFirefox ), note.startsWith( 'Stopped' ) ? 130 : 1 );
+	if ( drawn.length === 0 && broken ) throw new Error( quoted( broken.report.error, 200 ) );
+	if ( drawn.length === 0 && isChanged ) throw new Problem( NO_USE );
+	if ( drawn.length === 0 ) throw new Problem( note !== '' ? `${ note } Nothing had been drawn until then.` : await whyNothing( browser, [ ...pages.values() ], isFirefox ), noAnswer() );
 
-	const result = { pages: drawn, notes: [ note ] }, [ { id, report, text } ] = drawn;
+	const result = { pages: drawn, notes: [ note ] }, [ { id, report } ] = drawn;
 
 	// The next question: which functions are it?
 
@@ -155,14 +208,16 @@ async function record( browser, { seconds, skip, stop, isFirefox } ) {
 	// Or what keeps the GPU busy? The recorder has a test for that. In Chrome, a slow GPU can hide completely behind thousands of draw calls, so it is
 	// tested then too. And wherever else the recorder recommends the test, because nobody can start it from outside.
 
-	const mayBeGpu = report.main === 'gpu' || ( report.main === 'script' && report.drawCalls >= 3000 ) || text.includes( 'testGpu()' );
+	const mayBeGpu = report.main === 'gpu' || ( report.main === 'script' && report.drawCalls >= 3000 ) || inPlainWords( report ).includes( 'testGpu()' );
 
 	if ( mayBeGpu && note === '' && ! report.error ) {
 
 		say( 'Testing the GPU for a few seconds. The picture is wrong meanwhile.' );
-		const [ test = { problem: 'it took too long.' } ] = await Promise.race( [ browser.ask( testGpu( id ), { limit: 70 } ), ended.then( () => [ null ] ) ] );
-		if ( test?.problem ) result.notes.push( `The GPU test did not work: ${ test.problem }` );
-		else if ( test ) { report.gpuTest = test; drawn[ 0 ].text += '\n' + test.text; }
+		hint = later( 20, 'The game is very slow, so the test takes longer.' );
+		const [ test ] = await Promise.race( [ browser.ask( testGpu( id ), { limit: 120 } ), ended.then( () => [ null ] ) ] ); // six steps of 13 seconds at most, see gpu-test.js
+		clearTimeout( hint );
+		if ( test ) report.gpuTest = gpuTestOf( test );
+		if ( test !== null && report.gpuTest === null ) result.notes.push( `The GPU test did not work: ${ test === undefined ? 'it took too long.' : whyNot( test ) }` );
 
 	}
 
@@ -176,8 +231,8 @@ const isAboutSlow = ( { steady, slowFrames } ) => steady === false && slowFrames
 /** The functions that took the time in these frames. Null if nobody knows. */
 async function functionsOf( browser, { id, report } ) {
 
-	const [ known ] = await browser.ask( FRAMES( id ) );
-	if ( known === undefined ) return null; // the page is gone
+	const known = framesOf( ( await browser.ask( FRAMES( id ) ) )[ 0 ] );
+	if ( known === null ) return null; // the page is gone
 
 	const frames = known.frames.filter( ( [ , ms ] ) => ( ms > SLOW ) === isAboutSlow( report ) );
 	for ( const profile of await browser.profiles().catch( () => null ) ?? [] ) { const list = busiest( profile, known.clock, frames ); if ( list !== null ) return list; }
@@ -192,7 +247,7 @@ async function whyNothing( browser, pages, isFirefox ) {
 	if ( able?.webgl === false && able.webgpu === false ) return 'This browser has neither WebGL nor WebGPU here, so no game can draw. Usually there is no graphics chip, or hardware acceleration is switched off in the browser.';
 	if ( pages.length > 0 && pages.every( ( x ) => x.hidden ) ) return 'The window was hidden, and browsers stop hidden pages. Keep it visible while it records.';
 
-	return [ 'No game was seen: nothing was drawn with WebGL or WebGPU.',
+	return [ 'No game was seen: nothing was drawn with WebGL or WebGPU. If it was still loading, give it more time with --skip.',
 		able?.secure === false && able.webgpu === false ? 'WebGPU only works with https or localhost.' : '',
 		isFirefox ? 'If the game draws in a worker, use Chrome, Edge or Chromium: Firefox does not let this tool into workers.' : '',
 		pages.some( ( x ) => x.address.startsWith( 'file:' ) ) ? 'Many games do not run from a file: start a web server for it.' : '' ].filter( Boolean ).join( ' ' );
@@ -201,13 +256,16 @@ async function whyNothing( browser, pages, isFirefox ) {
 
 function print( { pages, notes, browser }, { json, headless } ) {
 
-	notes = [ ...notes, headless ? HIDDEN : '' ].filter( Boolean );
+	// The recorder knows the names of these "chips". Its text then says more than without a name.
+
+	const isDrawnByProcessor = pages.some( ( { report } ) => inPlainWords( report ) !== inPlainWords( report, { headless: true } ) );
+	notes = [ ...notes, headless ? `Recorded without a window${ isDrawnByProcessor ? ', and the processor did the work of the graphics chip' : '' }, so these numbers do not stand for real players.` : '' ].filter( Boolean );
 
 	// \x9b and its neighbours are commands for some terminals. JSON leaves them as they are.
 
 	if ( json ) return JSON.stringify( pages.map( ( { address, report, functions } ) => ( { address, browser, headless, notes, ...report, functions: functions?.slice( 0, 20 ) ?? null } ) ), null, 2 ).replace( /[\x7f-\x9f]/g, ( x ) => '\\u00' + x.charCodeAt( 0 ).toString( 16 ) );
 
-	return plain( [ ...notes, ...pages.map( ( { address, report, text, functions } ) => [ pages.length > 1 ? address : '',
-		report.gpu ? `Graphics: ${ report.gpu }${ report.canvas ? `, picture ${ report.canvas.join( ' x ' ) }` : '' }` : '', text, inWords( functions ?? null, `the ${ isAboutSlow( report ) ? 'slow' : 'usual' } frames` ) ].filter( Boolean ).join( '\n' ) ) ].join( '\n\n' ) );
+	return plain( [ ...notes, ...pages.map( ( { address, report, functions } ) => [ pages.length > 1 ? address : '',
+		report.gpu ? `Graphics: ${ quoted( report.gpu, 200 ) }${ report.canvas ? `, picture ${ report.canvas.join( ' x ' ) }` : '' }` : '', inPlainWords( report, { headless } ), inWords( functions ?? null, `the ${ isAboutSlow( report ) ? 'slow' : 'usual' } frames` ) ].filter( Boolean ).join( '\n' ) ) ].join( '\n\n' ) );
 
 }

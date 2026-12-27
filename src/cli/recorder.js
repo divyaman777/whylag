@@ -2,10 +2,11 @@
  * The code that is put into the game's pages and workers before their own code runs, and the questions to it.
  */
 
-import fs from 'node:fs';
+import { LIBRARY } from './answers.js';
 import { OURS } from './profile.js';
 
-const library = fs.readFileSync( new URL( '../../dist/stutterscope.js', import.meta.url ), 'utf8' );
+/** In a worker, the recorder calls this function when it starts. */
+export const STARTED = '__stutterscopeStarted';
 
 // The recorder gets a private name, because the game may use this library itself.
 //
@@ -20,10 +21,11 @@ const start = () => {
 
 	globalThis.__stutterscope?.scope.stop();
 	globalThis.stutterscopeOptions = { panel: false };
-	${ library }
+	${ LIBRARY }
 	Object.defineProperty( globalThis, '__stutterscope', { value: { scope: stutterscope.scope, id: Math.random() }, configurable: true } );
 	delete globalThis.stutterscope;
 	delete globalThis.stutterscopeOptions;
+	globalThis.${ STARTED }?.( '' );
 
 };
 
@@ -41,24 +43,31 @@ for ( const canvas of [ globalThis.HTMLCanvasElement?.prototype, globalThis.Offs
 } )();
 //# sourceURL=${ OURS }`;
 
-/** Gives the state of a recorder, or nothing where there is none. */
+/** Gives the state of a recorder, or nothing where there is none. Whatever comes from a page goes through answers.js. */
 export const SNAPSHOT = `( ( { scope, id } = {} ) => {
 	if ( scope === undefined ) return;
-	const begun = performance.now(), report = scope.report(), text = scope.text();
-	return { id, address: String( location ), report, text, hidden: globalThis.document?.visibilityState === 'hidden', ms: performance.now() - begun };
+	const begun = performance.now(), report = scope.report();
+	return { id, address: String( location ), report, hidden: globalThis.document?.visibilityState === 'hidden', ms: performance.now() - begun };
 } )( globalThis.__stutterscope )`;
 
 export const RESET = 'globalThis.__stutterscope?.scope.reset()';
 
 /** Finds out in one page what keeps the GPU busy. Gives the result, or the `problem`. */
-export const testGpu = ( id ) => `globalThis.__stutterscope?.id === ${ id } ? __stutterscope.scope.testGpu().catch( ( error ) => ( { problem: error.message.replace( 'stutterscope: ', '' ) } ) ) : undefined`;
+export const testGpu = ( id ) => `globalThis.__stutterscope?.id === ${ id } ? __stutterscope.scope.testGpu().catch( ( error ) => ( { problem: error.message } ) ) : undefined`;
 
-/** What is wrong with the page that was opened: the number of the server's error, 404 for example. Nothing if it is all right. */
+/** What is wrong with the page that was opened: the status of the server's answer, 404 for example. Nothing if it is all right. Only a page with code can still become a game. */
 export const WRONG_PAGE = `( () => {
 	if ( globalThis.top !== globalThis ) return;
-	if ( location.href === 'about:blank' ) return 'ERR_ABORTED'; // Firefox does not say it when it gets a file to save
-	const status = performance.getEntriesByType( 'navigation' )[ 0 ]?.responseStatus;
-	return status >= 400 && document.querySelector( 'canvas' ) === null ? status : undefined;
+	if ( location.href === 'about:blank' ) return { why: 'ERR_ABORTED' }; // Firefox does not say it when it gets a file to save
+	const why = performance.getEntriesByType( 'navigation' )[ 0 ]?.responseStatus;
+	return why >= 400 && document.querySelector( 'canvas' ) === null ? { why, hasCode: document.readyState === 'loading' || [ ...document.scripts ].some( ( x ) => x.src || x.text.trim() ) } : undefined;
+} )()`;
+
+/** Is the game there after all, or at least a good page of its own server? A login can be on another one. False if somebody has gone back to the empty page. */
+export const isFine = ( host ) => `( () => {
+	const isGood = location.host === ${ JSON.stringify( host ) } && performance.getEntriesByType( 'navigation' )[ 0 ]?.responseStatus < 400;
+	if ( document.querySelector( 'canvas' ) !== null || ( globalThis.top === globalThis && isGood ) ) return true;
+	if ( globalThis.top === globalThis && location.href === 'about:blank' ) return false;
 } )()`;
 
 /** Can this browser draw games at all? */

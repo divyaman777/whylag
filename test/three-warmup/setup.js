@@ -135,7 +135,7 @@ export const nextFrame = () => new Promise( ( resolve ) => requestAnimationFrame
 /** Plays the script. Tells how many shaders that needed, how the pictures looked and how long the longest frame took. */
 export async function playAll( game, { from = 0, to = STEPS } = {} ) {
 
-	const start = COUNT.take(), pictures = [], built = [];
+	const start = COUNT.take(), { asked } = COUNT, pictures = [], built = [];
 
 	for ( let step = from; step < to; step ++ ) {
 
@@ -149,6 +149,7 @@ export async function playAll( game, { from = 0, to = STEPS } = {} ) {
 	}
 
 	if ( kind !== 'webgpu' && game.renderer.getContext().isContextLost() ) throw new Error( 'the browser lost the context, this says nothing' );
+	if ( COUNT.asked !== asked ) throw new Error( `three.js goes on asking whether a shader is ready, ${ COUNT.asked - asked } times while playing` );
 	return { count: COUNT.since( start ), pictures, built };
 
 }

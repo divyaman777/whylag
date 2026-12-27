@@ -3,18 +3,19 @@
 //
 //   node test/three-warmup/timing.mjs [chrome|firefox] [webgl|r128|webgl2|webgpu] [rounds] [modes]
 //   node test/three-warmup/timing.mjs firefox webgl 3 none,three,warm
+//   node test/three-warmup/timing.mjs chrome webgpu 3 warm '{"inFlight":2}'      with other options for warmUp()
 
 import { openPage } from './browser.mjs';
 
-const [ browser = 'chrome', kind = 'webgl', rounds = '3', modes = 'none,warm' ] = process.argv.slice( 2 ), runs = [];
+const [ browser = 'chrome', kind = 'webgl', rounds = '3', modes = 'none,warm', options = '{}' ] = process.argv.slice( 2 ), runs = [];
 
 for ( let round = 0; round < Number( rounds ); round ++ ) for ( const mode of modes.split( ',' ) ) {
 
-	await openPage( browser, `page.html?kind=${ kind }&run=timing&mode=${ mode }`, ( line ) => {
+	await openPage( browser, `page.html?kind=${ kind }&run=timing&mode=${ mode }&options=${ encodeURIComponent( options ) }`, ( line ) => {
 
 		if ( line.mode === undefined ) { console.log( line.error || line.skip ); process.exitCode = 1; return; }
 		runs.push( line );
-		console.log( JSON.stringify( { browser, ...line } ) );
+		console.log( JSON.stringify( { browser, options, ...line } ) );
 
 	}, { visible: true } );
 

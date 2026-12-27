@@ -78,7 +78,8 @@ export async function openPage( name, page, onLine, { visible = false, silence =
 
 	}[ name ];
 
-	const preferences = { 'browser.shell.checkDefaultBrowser': false, 'browser.aboutwelcome.enabled': false, 'browser.preonboarding.enabled': false, 'termsofuse.bypassNotification': true, 'browser.startup.homepage_override.mstone': 'ignore', 'datareporting.policy.dataSubmissionEnabled': false };
+	const preferences = { 'browser.shell.checkDefaultBrowser': false, 'browser.aboutwelcome.enabled': false, 'browser.preonboarding.enabled': false, 'termsofuse.bypassNotification': true, 'browser.startup.homepage_override.mstone': 'ignore', 'datareporting.policy.dataSubmissionEnabled': false,
+		...( webgpu ? { 'dom.webgpu.enabled': true, 'gfx.webgpu.ignore-blocklist': true } : {} ) }; // off by default on Linux
 	if ( name === 'firefox' ) fs.writeFileSync( path.join( profile, 'user.js' ), Object.entries( preferences ).map( ( [ key, value ] ) => `user_pref( "${ key }", ${ JSON.stringify( value ) } );\n` ).join( '' ) );
 
 	// Chrome uses the user's folder for crash reports with every profile, if it is not told otherwise.

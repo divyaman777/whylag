@@ -281,7 +281,8 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
 
 	};
 
-	let objects = new Set(), choose = true, drawn = new Set(), leftOut = new Set();
+	let objects = new Set(), choose = true, drawn = new Set(), leftOut = new Set(), built = 0;
+	const stopCounting = links === null ? replace( gl, 'linkProgram', ( usual ) => ( program ) => { built ++; usual.call( gl, program ); } ) : null;
 
 	const undo = replace( renderer, 'renderBufferDirect', ( usual ) => function ( camera, scene, geometry, material, object ) {
 
@@ -322,7 +323,7 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
 	const collector = {
 
 		nonBlocking: links !== null,
-		started: () => links === null ? 0 : links.started - startedBefore,
+		started: () => links === null ? built : links.started - startedBefore,
 		busy: () => links === null ? 0 : links.busy(),
 
 		begin( set, usualChoice ) {
@@ -339,7 +340,7 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
 			undo();
 			forget();
 			while ( collector.busy() > 0 && isLost() === false ) await nextFrame();
-			if ( links === null ) return;
+			if ( links === null ) return stopCounting();
 			links.onError = () => {};
 			if ( prepared === false ) links.stop();
 
@@ -360,11 +361,14 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
  */
 function collectPipelines( renderer, nonBlocking, isLost ) {
 
-	const { backend, _pipelines: pipelines } = renderer;
+	const { backend, _pipelines: pipelines } = renderer, building = new Set();
+	let started = 0, objects = new Set(), drawn = new Set(), leftOut = new Set();
+
+	const undo = [ replace( backend, 'createRenderPipeline', ( usual ) => function () { started ++; return usual.apply( backend, arguments ); } ) ];
 
 	if ( typeof pipelines?.getForRender !== 'function' || typeof pipelines.isReady !== 'function' ) {
 
-		return { nonBlocking: false, started: () => 0, busy: () => 0, begin() {}, end: ( found ) => ( { drawn: found, leftOut: new Set() } ), async stop() {} };
+		return { nonBlocking: false, started: () => started, busy: () => 0, begin() {}, end: ( found ) => ( { drawn: found, leftOut } ), async stop() { undo[ 0 ](); } };
 
 	}
 
@@ -372,10 +376,7 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 	const links = nonBlocking && gl !== null ? deferLinks( gl ) : null, { parallel } = backend;
 	if ( links !== null && ! parallel ) backend.parallel = { COMPLETION_STATUS_KHR };
 
-	const building = new Set();
-	let started = 0, objects = new Set(), drawn = new Set(), leftOut = new Set();
-
-	const undo = [
+	undo.push(
 
 		replace( pipelines, 'getForRender', ( usual ) => ( renderObject, promises = null ) => {
 
@@ -387,7 +388,6 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 				const entry = { pipeline };
 				building.add( entry );
 				promise.finally( () => building.delete( entry ) );
-				started ++;
 
 			}
 
@@ -404,7 +404,7 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 
 		} )
 
-	];
+	);
 
 	const collector = {
 

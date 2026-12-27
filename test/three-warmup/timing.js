@@ -2,7 +2,7 @@
 //
 //   &mode=none    the game as it is, the shaders are built when three.js needs them
 //   &mode=three   three.js's own compileAsync() (r128: compile()) before play
-//   &mode=warm    warmUp() before play
+//   &mode=warm    warmUp() before play, &options={...} are more options for it
 
 /* global kind, query, send, COUNT */
 
@@ -43,7 +43,7 @@ await new Promise( ( resolve ) => setTimeout( resolve, 1000 ) );
 
 const start = performance.now();
 let result = null;
-if ( mode === 'warm' ) result = await warmUp( { renderer, scene, frame, extra } );
+if ( mode === 'warm' ) result = await warmUp( { renderer, scene, frame, extra, ...JSON.parse( query.get( 'options' ) || '{}' ) } );
 if ( mode === 'three' ) if ( old ) renderer.compile( scene, camera ); else await renderer.compileAsync( scene, camera );
 frame();
 await gpuFinished( renderer );

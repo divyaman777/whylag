@@ -170,6 +170,21 @@ test( 'without KHR_parallel_shader_compile, compileAsync() works afterwards', ()
 
 } ), kind !== 'webgpu' && old === false );
 
+test( 'also if private functions of three.js are missing', () => {
+
+	// `renderer._pipelines` could have another name in the next version. Then every shader blocks the page, but none may be missing.
+
+	const hide = ( game ) => {
+
+		const { renderer } = game;
+		game.renderer = new Proxy( renderer, { get( target, name ) { const value = name === '_pipelines' ? undefined : target[ name ]; return typeof value === 'function' ? value.bind( target ) : value; } } );
+
+	};
+
+	return whole( 'plain', {}, { prepare: hide } );
+
+}, classic === false );
+
 test( 'also with VSM shadows', () => whole( 'vsm', {}, { prepare: ( { renderer } ) => { renderer.shadowMap.type = THREE.VSMShadowMap; } } ) );
 
 test( 'nothing is left behind', async () => {
@@ -187,6 +202,26 @@ test( 'nothing is left behind', async () => {
 	game.end();
 
 } );
+
+test( 'it knows how many shaders were built, also when they block the page', async () => {
+
+	// The final check depends on this number. WebGPU is left out because three.js has a few more pipelines there, for its textures.
+
+	const notes = [];
+
+	for ( const nonBlocking of [ true, false ] ) {
+
+		const game = await start( { passes: true } ), before = COUNT.take(), result = await warm( game, { nonBlocking } );
+		done( result );
+		same( result.started, COUNT.since( before ).built, `shaders, nonBlocking: ${ nonBlocking }` );
+		notes.push( result.started );
+		game.end();
+
+	}
+
+	return `${ notes.join( ' and ' ) } shaders`;
+
+}, kind !== 'webgpu' );
 
 test( 'a second warm-up has nothing to do', async () => {
 

@@ -64,10 +64,12 @@ const files = {
 	'/broken-recorder': game( 'const { scope } = __whylag; scope.report = () => null;' ),
 
 	// Unity and Godot have threads: workers that wait in a loop and never answer. If one ends, the game stands still. The page needs the headers below for them.
+	// Such a thread sleeps while it waits (emscripten_futex_wait.c). One that is always busy can stop everything else on a computer with two processors: on
+	// Windows, a page that is seen has a higher priority than programs that GitHub starts (measured: the command stood still for 7 seconds).
 
 	'/threads': page( `${ thread } ${ claims( 'gpu' ) } ${ draw.replace( 'const frame = () => {', 'let last = 0, missed = 0; const frame = () => { const now = Atomics.load( beats, 0 ); missed = now === last ? missed + 1 : 0; last = now; if ( missed > 30 ) return;' ) }` ),
 	'/threads-script': page( `${ thread } ${ slow }` ),
-	'/threads.js': 'onmessage = ( { data } ) => { for ( ; ; ) Atomics.add( data, 0, 1 ); };',
+	'/threads.js': 'const rest = new Int32Array( new SharedArrayBuffer( 4 ) ); onmessage = ( { data } ) => { for ( ; ; ) { Atomics.add( data, 0, 1 ); Atomics.wait( rest, 0, 0, 1 ); } };',
 	'/webgpu': page( `( async () => {
 		const adapter = await navigator.gpu?.requestAdapter(), device = await adapter?.requestDevice(), context = document.getElementById( 'c' ).getContext( 'webgpu' );
 		if ( ! device ) return;

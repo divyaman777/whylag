@@ -51,27 +51,27 @@ test.after( () => server.close() );
 for ( const signal of [ 'SIGINT', 'SIGTERM' ] ) process.on( signal, () => process.exit( 1 ) );
 process.on( 'exit', () => { for ( const command of commands ) command.kill(); for ( const folder of folders ) fs.rmSync( folder, { recursive: true, force: true } ); } );
 
-// Sometimes a whole computer stands still for seconds. A recording from that time says nothing, so it is made again.
+// Sometimes a whole computer stands still for seconds. A test that fails in such a time says nothing, so it is made again.
 
 let stood = 0, tick = Date.now();
 setInterval( () => { stood = Math.max( stood, Date.now() - tick ); tick = Date.now(); }, 100 ).unref();
 
-async function run( ...all ) {
+const patient = ( work ) => async ( t ) => {
 
 	for ( let i = 0; ; i ++ ) {
 
 		stood = 0;
-		const result = await runOnce( ...all ).catch( ( error ) => error );
-		if ( stood >= 1000 && i < 4 ) continue;
-		if ( result instanceof Error ) throw result;
-		return result;
+		try { return await work( t ); } catch ( error ) { if ( stood < 1000 || i === 4 ) throw error; t.diagnostic( `once more, the computer stood still for ${ stood } ms: ${ error.message.split( '\n' )[ 0 ] }` ); }
 
 	}
 
-}
+};
+
+/** For a test with parts: each of them is patient. */
+const inParts = ( work ) => ( t ) => work( { test: ( title, ...more ) => t.test( title, ...more.slice( 0, - 1 ), patient( more.at( - 1 ) ) ) } );
 
 /** Runs the command and checks that no folder and no program of it is left. `during` gets the running command. */
-async function runOnce( name, args, { during, flags = [], headless = true, env = {} } = {} ) {
+async function run( name, args, { during, flags = [], headless = true, env = {} } = {} ) {
 
 	const folder = fs.mkdtempSync( path.join( windows ? os.tmpdir() : '/tmp', 'st-' ) ); // short, because Chrome puts a socket there, and their names have a limit
 	const all = [ tool, ...args, '--browser', name, ...( headless ? [ '--headless' ] : [] ), ...[ ...( name === 'firefox' ? [] : chromeFlags ), ...flags ].map( ( x ) => `--browser-flag=${ x }` ) ];
@@ -138,7 +138,7 @@ for ( const name of names ) {
 	};
 	const fails = ( result, words, code = 1 ) => { assert.match( result.err.trim().split( '\n' ).pop(), words ); assert.equal( result.out, '' ); assert.equal( result.code, code ); };
 
-	test( `${ name }: a game`, { skip }, async ( t ) => {
+	test( `${ name }: a game`, { skip }, inParts( async ( t ) => {
 
 		await t.test( 'JSON', async () => {
 
@@ -190,11 +190,11 @@ for ( const name of names ) {
 
 		} );
 
-	} );
+	} ) );
 
 	if ( name !== 'chrome' && name !== 'firefox' ) continue; // the relatives of Chrome are driven in the same way
 
-	test( `${ name }: difficult pages`, { skip }, async ( t ) => {
+	test( `${ name }: difficult pages`, { skip }, inParts( async ( t ) => {
 
 		await t.test( 'another address follows', async () => plays( await record( '/redirect' ), /\/game$/ ) );
 		await t.test( 'the page goes to another one', async () => plays( await record( '/away', { seconds: 2 } ), /\/game$/ ) );
@@ -272,7 +272,10 @@ for ( const name of names ) {
 			plays( x, /threads$/ );
 			assert.match( x.pages[ 0 ].gpuTest?.text ?? x.pages[ 0 ].notes.join( ' ' ), /^GPU test: /, 'the game still runs after the recording' );
 			assert.equal( y.pages[ 0 ].functions?.[ 0 ].name, 'findPaths', y.err );
-			for ( const { seconds } of [ x, y ] ) assert.ok( seconds < 25, `${ seconds } seconds` );
+
+			// If the command waited for a thread, it would take 30 seconds more. On GitHub's Windows computers, Firefox needs up to 24 seconds for this game.
+
+			for ( const { seconds } of [ x, y ] ) assert.ok( seconds < ( windows ? 45 : 25 ), `${ seconds } seconds` );
 
 		} );
 		await t.test( 'the game stands still when the recording ends', async () => {
@@ -294,9 +297,9 @@ for ( const name of names ) {
 
 		} );
 
-	} );
+	} ) );
 
-	test( `${ name }: the functions that take the time`, { skip }, async ( t ) => {
+	test( `${ name }: the functions that take the time`, { skip }, inParts( async ( t ) => {
 
 		await t.test( 'in the frame function', async () => {
 
@@ -321,9 +324,9 @@ for ( const name of names ) {
 
 		} );
 
-	} );
+	} ) );
 
-	test( `${ name }: the GPU is tested at the end if the recorder recommends it`, { skip }, async ( t ) => {
+	test( `${ name }: the GPU is tested at the end if the recorder recommends it`, { skip }, inParts( async ( t ) => {
 
 		const tests = ( x, address ) => { plays( x, address ); assert.match( x.err, /Testing the GPU/ ); };
 
@@ -352,9 +355,9 @@ for ( const name of names ) {
 
 		} );
 
-	} );
+	} ) );
 
-	test( `${ name }: no answer, but the reason`, { skip }, async ( t ) => {
+	test( `${ name }: no answer, but the reason`, { skip }, inParts( async ( t ) => {
 
 		await t.test( 'nothing is drawn', async () => fails( await record( '/nothing' ), /No game was seen.*still loading.*--skip/ ) );
 		if ( name === 'firefox' ) await t.test( 'a worker', async () => fails( await record( '/worker' ), /Firefox does not let this tool into workers/ ) );
@@ -362,7 +365,7 @@ for ( const name of names ) {
 		if ( name !== 'firefox' ) await t.test( 'a name and a password are missing', async () => fails( await record( '/private' ), /asks for a name and a password/ ) ); // Firefox waits a minute for them
 		await t.test( 'not found', async () => fails( await record( '/missing' ), /did not open: the server answered 404/ ) );
 
-	} );
+	} ) );
 
 	test( `${ name }: addresses that do not open`, { skip }, async () => {
 
@@ -391,7 +394,7 @@ for ( const name of names ) {
 
 	} );
 
-	test( `${ name }: interruptions`, { skip }, async ( t ) => {
+	test( `${ name }: interruptions`, { skip }, inParts( async ( t ) => {
 
 		const posix = { skip: windows && 'a program cannot send Ctrl+C on Windows' };
 
@@ -440,11 +443,11 @@ for ( const name of names ) {
 
 		} );
 
-	} );
+	} ) );
 
 }
 
-test( 'chrome: new tabs and workers', { skip: missing( 'chrome' ) }, async ( t ) => {
+test( 'chrome: new tabs and workers', { skip: missing( 'chrome' ) }, inParts( async ( t ) => {
 
 	const record = ( page ) => run( 'chrome', [ `${ server.at }${ page }`, '--seconds', '2', '--json' ], { flags: [ '--disable-popup-blocking' ] } );
 	const plays = ( x, address ) => { assert.equal( x.code, 0, x.err ); assert.match( x.pages[ 0 ].address, address ); assert.ok( x.pages[ 0 ].drawnFrames > 1 ); };
@@ -460,9 +463,9 @@ test( 'chrome: new tabs and workers', { skip: missing( 'chrome' ) }, async ( t )
 
 	} );
 
-} );
+} ) );
 
-test( 'chrome: pages that the browser does not simply open', { skip: missing( 'chrome' ) }, async ( t ) => {
+test( 'chrome: pages that the browser does not simply open', { skip: missing( 'chrome' ) }, patient( async ( t ) => {
 
 	// This name leads to our server, but not with https, and all others lead nowhere
 
@@ -482,9 +485,9 @@ test( 'chrome: pages that the browser does not simply open', { skip: missing( 'c
 
 	}
 
-} );
+} ) );
 
-test( 'a certificate that nobody has signed', async ( t ) => {
+test( 'a certificate that nobody has signed', inParts( async ( t ) => {
 
 	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'whylag-test-' ) ), [ key, cert ] = [ 'key', 'cert' ].map( ( x ) => path.join( folder, x ) );
 	const made = spawnSync( 'openssl', [ 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost' ] ).status === 0;
@@ -523,7 +526,7 @@ test( 'a certificate that nobody has signed', async ( t ) => {
 
 	secure?.close();
 
-} );
+} ) );
 
 // What src/cli/firefox.js says about the port
 
@@ -574,7 +577,7 @@ test( 'firefox: nobody else can use the port', { skip: missing( 'firefox' ) }, a
 
 // Chrome puts a socket there, and their names have a limit. The folder must be free of its leftovers too.
 
-test( 'chrome: a temporary folder with a long name', { skip: windows ? 'Windows has no such sockets' : missing( 'chrome' ) }, async () => {
+test( 'chrome: a temporary folder with a long name', { skip: windows ? 'Windows has no such sockets' : missing( 'chrome' ) }, patient( async () => {
 
 	const folder = fs.mkdtempSync( path.join( '/tmp', 'st-' ) ), long = path.join( folder, 'x'.repeat( 80 ) );
 	folders.add( folder );
@@ -584,7 +587,7 @@ test( 'chrome: a temporary folder with a long name', { skip: windows ? 'Windows 
 	assert.deepEqual( fs.readdirSync( long ), [] );
 	fs.rmSync( folder, { recursive: true } );
 
-} );
+} ) );
 
 test( 'no screen', { skip: ( [ 'win32', 'darwin' ].includes( process.platform ) && 'this can only be seen on Linux' ) || names.every( ( x ) => missing( x ) ) && 'no browser' }, () => {
 

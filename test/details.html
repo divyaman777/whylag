@@ -14,7 +14,26 @@ for ( const name of Object.getOwnPropertyNames( P ) ) { const { value } = Object
 const restored = () => Object.entries( native ).filter( ( [ name, original ] ) => P[ name ] !== original ).map( ( [ name ] ) => name );
 const raf = window.requestAnimationFrame;
 
-const scope = diagnose(), gl = document.getElementById( 'canvas' ).getContext( 'webgl2' ), problems = [];
+// Without a graphics chip, Chrome can end its graphics process in the first seconds and start another one. What a page has drawn with is lost then. That
+// has nothing to do with this library, and a page can only start again. Three times at most, so that it is noticed if this never ends.
+
+const canvas = document.getElementById( 'canvas' ), restarts = Number( new URLSearchParams( location.search ).get( 'restarts' ) );
+
+let isLeaving = false;
+
+canvas.addEventListener( 'webglcontextlost', () => {
+
+	if ( restarts === 3 ) return;
+	isLeaving = true;
+	const address = new URL( location );
+	address.searchParams.set( 'restarts', restarts + 1 );
+	location.replace( address );
+
+} );
+
+if ( restarts > 0 ) check( `the browser took the drawing context away, so this page started again (${ restarts } of at most 3 times)`, true );
+
+const scope = diagnose(), gl = canvas.getContext( 'webgl2' ), problems = [];
 const noError = ( where ) => { const code = gl.getError(); if ( code !== 0 ) problems.push( `${ where }: ${ code }` ); };
 const light = createProgram( gl, FULL_SCREEN, 'void main() { color = vec4( 0.2 ); }' );
 gl.useProgram( light );
@@ -170,5 +189,5 @@ if ( typeof OffscreenCanvas === 'function' ) {
 }
 
 check( 'no WebGL errors', problems.length === 0, problems );
-await finish( { out } );
+if ( isLeaving === false ) await finish( { out } );
 </script>

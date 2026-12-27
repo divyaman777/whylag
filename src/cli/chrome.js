@@ -45,7 +45,8 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 			...( littleSharedMemory() ? [ '--disable-dev-shm-usage' ] : [] ), ...flags, 'about:blank' ],
 		env: ( profile ) => ( {
 			BREAKPAD_DUMP_LOCATION: path.join( profile, 'crashes' ), // else Chrome writes into the crash folder of the user's own Chrome
-			...( process.platform !== 'win32' && profile.length > 80 ? { TMPDIR: '/tmp' } : {} ) // it puts a socket there, and their names have a limit: 108 letters on Linux, 104 on macOS
+			...( process.platform === 'win32' ? { TMP: profile, TEMP: profile } // Edge leaves a file there (cv_debug.log). Like this it goes away with the profile
+				: profile.length > 80 ? { TMPDIR: '/tmp' } : {} ) // it puts a socket there, and their names have a limit: 108 letters on Linux, 104 on macOS
 		} )
 	} );
 
@@ -171,7 +172,12 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 		refused = null;
 		const { errorText } = await send( 'Page.navigate', { url: address }, { sessionId: page, limit: 60 } );
 		if ( errorText ) throw didNotOpen( address, refused ?? errorText, { headless } ); // for Chrome, a refusal is only an interruption
-		await send( 'Page.bringToFront', {}, { sessionId: page } ).catch( () => {} ); // else the keyboard stays in the address bar
+
+		// Else the keyboard stays in the address bar. If the page has opened a new tab meanwhile, that one stays in front: in a hidden tab, a game does
+		// not draw. It can also come while the browser is told, so that is looked at again.
+
+		const newest = () => [ ...targets.keys() ].findLast( ( id ) => targets.get( id ).type === 'page' );
+		for ( let i = 0, front; i < 5 && front !== newest(); i ++ ) { front = newest(); await send( 'Page.bringToFront', {}, { sessionId: front } ).catch( () => {} ); }
 
 	};
 

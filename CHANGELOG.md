@@ -2,6 +2,19 @@
 
 Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-28
+
+### Fixed
+
+- **The command could miss a game that the page opens in a new tab by itself right at the start,** in Chrome and its relatives. Chrome usually blocks such tabs, so this is rare. If the new tab came at a bad moment, the command put the first tab in front of it. A hidden tab does not draw, so the answer was "No game was seen". This happened on Windows. If this moment is forced on Linux, 1.0.0 saw no frame in nine of nine recordings, and 1.0.1 at least 105 in each.
+- **On Windows, Edge left a file** (`cv_debug.log`) in the temporary folder.
+
+### Changed
+
+- The tests with real browsers also run on Windows, in Chrome, Edge and Firefox. Each browser gets a computer of its own.
+- Only a test that has failed is repeated if the whole computer stood still meanwhile. Before, tests that had passed were repeated too, and on Windows that took more than half an hour.
+- If the browser takes the drawing context away from a test page, the page starts again, three times at most, and says so. Chrome does this on Windows computers without a graphics chip.
+
 ## [1.0.0] - 2026-12-28
 
 The project was called stutterscope before. Version 0.1.0 still has that name.

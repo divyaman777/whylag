@@ -1,0 +1,60 @@
+# These computers have no graphics chip, so nothing here measures time. Those tests need a real computer, see CONTRIBUTING.md.
+name: test
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md' ]
+  pull_request:
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.system }}, Node.js ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ ubuntu-26.04, windows-2025 ]
+        node: [ 22, 24 ]
+        include:
+          - system: ubuntu-26.04
+            browsers: chrome,firefox
+            screen: xvfb-run --auto-servernum # there is no screen, and Firefox does not draw without one, not even hidden
+          - system: windows-2025
+            browsers: chrome,edge,firefox
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 25 # Windows with three browsers may need 16
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+      # Real browsers, only once per system. If one of them fails, the others are still tested.
+
+      - name: The library in Chrome
+        if: matrix.node == 24
+        run: ${{ matrix.screen }} node test/run.mjs chrome details.html --hidden
+      - name: The library in Firefox
+        if: matrix.node == 24 && !cancelled()
+        run: ${{ matrix.screen }} node test/run.mjs firefox details.html --hidden
+      - name: The library in Edge
+        if: matrix.node == 24 && runner.os == 'Windows' && !cancelled()
+        run: node test/run.mjs edge details.html --hidden
+      - name: The command in ${{ matrix.browsers }}
+        if: matrix.node == 24 && !cancelled()
+        run: ${{ matrix.screen }} npm run test:cli
+        env:
+          STUTTERSCOPE_BROWSERS: ${{ matrix.browsers }}

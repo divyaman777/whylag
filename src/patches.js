@@ -4,13 +4,22 @@
 
 const owners = new WeakMap(); // object -> Map( name -> { original, own, layers, current } )
 
+/** The browser's own function, also while it is replaced. */
+export const originalOf = ( owner, name ) => { const entry = owners.get( owner )?.get( name ); return entry?.layers.length > 0 ? entry.original : owner?.[ name ]; };
+
+/**
+ * A browser function for this library's own tasks. In an Angular page, zone.js has replaced some of them, and Angular checks the whole page after
+ * every task. That must not happen for these.
+ */
+export const nativeOf = ( name ) => globalThis[ globalThis.Zone?.__symbol__?.( name ) ] ?? originalOf( globalThis, name );
+
 export function createPatches() {
 
 	const mine = [];
 
-	// `make` gets the function to call and returns the replacement.
+	// `make` gets the function to call and returns the replacement. The later one gets the call first, except with `inside`.
 
-	const replace = ( owner, name, make ) => {
+	const replace = ( owner, name, make, inside = false ) => {
 
 		if ( ! owner || typeof owner[ name ] !== 'function' ) return;
 
@@ -23,12 +32,12 @@ export function createPatches() {
 
 		if ( entry === undefined || entry.current !== owner[ name ] ) {
 
-			entry = { original: owner[ name ], own: Object.hasOwn( owner, name ), layers: [], current: owner[ name ] };
+			entry = { original: owner[ name ], own: Object.prototype.hasOwnProperty.call( owner, name ), layers: [], current: owner[ name ] };
 			names.set( name, entry );
 
 		}
 
-		entry.layers.push( make );
+		if ( inside ) entry.layers.unshift( make ); else entry.layers.push( make );
 		mine.push( { owner, name, entry, make } );
 		apply( owner, name, entry );
 

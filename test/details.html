@@ -1,21 +1,174 @@
-<!doctype html><meta charset=utf-8><title>stutterscope details</title><canvas id=c width=64 height=64></canvas>
-<script type=module>
-// Cases that went wrong once. Works in a hidden browser too. ?tag=x
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: details</title>
+<canvas id="canvas" width="64" height="64"></canvas>
+<script type="module">
+// Checks in a real browser that do not depend on its speed. They also work hidden, and without a graphics chip.
+
 import { diagnose, paceFrames, showPanel } from '../src/index.js';
-const out=[],check=(name,ok,seen)=>out.push({name,ok:!!ok,top:JSON.stringify(seen)??null,share:0}),rest=ms=>new Promise(r=>setTimeout(r,ms)),busy=ms=>{const t=performance.now();while(performance.now()-t<ms);};
-const usual=window.requestAnimationFrame,draw=WebGL2RenderingContext.prototype.drawArrays,scope=diagnose(),gl=document.getElementById('c').getContext('webgl2');let on=true;
-const loop=()=>{gl.clear(gl.COLOR_BUFFER_BIT);if(on)requestAnimationFrame(loop)};requestAnimationFrame(loop);await rest(500);
-check('second call gives the same recorder',diagnose()===scope);
-scope.reset();await rest(300);setTimeout(()=>busy(120),0);await rest(500);let r=scope.report();check('a 120 ms stall is reported as 120 ms',r.longestFrameMs>=118&&r.longestFrameMs<175,r.longestFrameMs);
-scope.reset();await rest(300);busy(1500);r=scope.report();check('a freeze that is not over yet is reported',r.longestFrameMs>=1490,r.longestFrameMs);
-await rest(300);scope.reset();await rest(100);busy(1300);await rest(300);r=scope.report(1);check('a freeze longer than the time looked back is reported',r.longestFrameMs>=1290,r.longestFrameMs);
-await rest(300);scope.reset();await rest(100);let state='hidden';Object.defineProperty(document,'visibilityState',{get:()=>state,configurable:true});document.dispatchEvent(new Event('visibilitychange'));busy(900);state='visible';document.dispatchEvent(new Event('visibilitychange'));await rest(400);r=scope.report();check('time in a hidden tab is no stutter',r.longestFrameMs<200&&r.frames>5,r.longestFrameMs);delete document.visibilityState;
-scope.reset();await rest(300);r=scope.report();check('names the graphics chip',r.gpu.length>3,r.gpu);
-let slowly=true;const heavy=()=>{busy(26);if(slowly)requestAnimationFrame(heavy)};requestAnimationFrame(heavy);await rest(300);scope.reset();await rest(1200);setTimeout(()=>busy(130),0);await rest(1500);r=scope.report();check('one stutter does not hide that every frame is slow',r.main==='script'&&r.steady&&r.causes[0]?.cause==='outside',[r.main,r.steady,r.causes[0]?.cause]);slowly=false;await rest(200);
-on=false;await rest(200);scope.reset();await rest(400);check('says so when nothing is drawn',/No drawing was seen/.test(scope.text()),scope.text().split('\n')[1]);on=true;requestAnimationFrame(loop);
-const panel=showPanel();check('panel shows text',document.body.lastElementChild.innerText.length>40);panel.close();check('panel can be closed',!document.querySelector('body > div'));
-check('stop() puts everything back',window.requestAnimationFrame===usual&&WebGL2RenderingContext.prototype.drawArrays===draw);
-const p=paceFrames();p.stop();check('paceFrames().stop() puts everything back',window.requestAnimationFrame===usual&&WebGL2RenderingContext.prototype.drawArrays===draw);
-const again=diagnose();check('can be started again',again!==scope&&again.report().frames>=0);again.stop();
-await fetch('/result',{method:'POST',body:JSON.stringify({tag:new URLSearchParams(location.search).get('tag'),ua:navigator.userAgent.match(/(Firefox|Chrome)\/[\d.]+/)?.[0],visible:document.visibilityState,out})});document.title='done';
+import { busy, createProgram, finish, FULL_SCREEN, newShader, wait } from './lib.js';
+
+const out = [], check = ( name, ok, seen ) => out.push( { name, ok: Boolean( ok ), top: JSON.stringify( seen ) ?? null, share: 0 } );
+const P = WebGL2RenderingContext.prototype, native = {};
+for ( const name of Object.getOwnPropertyNames( P ) ) { const { value } = Object.getOwnPropertyDescriptor( P, name ); if ( typeof value === 'function' ) native[ name ] = value; }
+const restored = () => Object.entries( native ).filter( ( [ name, original ] ) => P[ name ] !== original ).map( ( [ name ] ) => name );
+const raf = window.requestAnimationFrame;
+
+const scope = diagnose(), gl = document.getElementById( 'canvas' ).getContext( 'webgl2' ), problems = [];
+const noError = ( where ) => { const code = gl.getError(); if ( code !== 0 ) problems.push( `${ where }: ${ code }` ); };
+const light = createProgram( gl, FULL_SCREEN, 'void main() { color = vec4( 0.2 ); }' );
+gl.useProgram( light );
+
+let drawing = true;
+const loop = () => { if ( drawing ) { gl.drawArrays( gl.TRIANGLES, 0, 3 ); requestAnimationFrame( loop ); } };
+requestAnimationFrame( loop );
+await wait( 300 );
+
+// Lengths
+
+scope.reset();
+await wait( 200 );
+setTimeout( () => busy( 120 ), 0 );
+await wait( 400 );
+let r = scope.report();
+check( 'a stall of 120 ms has at least this length', r.longestFrameMs >= 118, r.longestFrameMs );
+scope.reset();
+await wait( 200 );
+busy( 700 );
+r = scope.report();
+check( 'a freeze that is not over yet is reported', r.longestFrameMs >= 690, r.longestFrameMs );
+await wait( 300 );
+const frames = scope.frames();
+check( 'the parts of every frame add up to the frame', frames.length > 0 && frames.every( ( f ) => Math.abs( Object.values( f.parts ).reduce( ( a, b ) => a + b ) - f.ms ) < 1e-6 && Object.values( f.parts ).every( ( ms ) => ms >= 0 ) ), frames.length );
+
+// Causes that have nothing to do with the speed of the computer
+
+const cause = async ( frame ) => { // a frame function of 80 ms, so that even a slow computer without a graphics chip gives a clear answer
+
+	let on = true;
+	const f = () => { const result = frame(); if ( on ) requestAnimationFrame( f ); return result; };
+	requestAnimationFrame( f );
+	await wait( 200 );
+	scope.reset();
+	await wait( 900 );
+	on = false;
+	const { main } = scope.report();
+	await wait( 200 );
+	return main;
+
+};
+
+let main = await cause( () => busy( 80 ) );
+check( 'slow JavaScript', main === 'script', main );
+main = await cause( async () => { await null; await new Promise( ( resolve ) => queueMicrotask( resolve ) ); busy( 80 ); } );
+check( 'slow JavaScript after an await', main === 'script', main );
+main = await cause( () => setTimeout( () => busy( 80 ), 0 ) );
+check( 'a slow timer', main === 'outside', main );
+
+// Numbers
+
+const heap = new Uint8Array( 32 * 1048576 ), buffer = gl.createBuffer();
+gl.bindBuffer( gl.ARRAY_BUFFER, buffer );
+gl.bufferData( gl.ARRAY_BUFFER, 65536, gl.DYNAMIC_DRAW );
+await wait( 100 );
+scope.reset();
+const upload = () => { gl.bufferSubData( gl.ARRAY_BUFFER, 0, heap, 4096, 1024 ); };
+requestAnimationFrame( upload );
+await wait( 300 );
+r = scope.report();
+check( 'an upload from a large memory counts only what is sent', r.mostUploadedMiB === 1 / 1024, r.mostUploadedMiB );
+check( 'one draw call with three vertices per frame', r.drawCalls === 1 && r.vertices === 3, [ r.drawCalls, r.vertices ] );
+check( 'names the graphics chip', r.gpu.length > 3, r.gpu );
+check( 'knows the size of the picture', String( r.canvas ) === '64,64', r.canvas );
+
+const multi = gl.getExtension( 'WEBGL_multi_draw' );
+
+if ( multi !== null ) {
+
+	const f = () => { if ( drawing ) requestAnimationFrame( f ); multi.multiDrawArraysWEBGL( gl.TRIANGLES, new Int32Array( 4 ), 0, new Int32Array( [ 3, 6, 9, 12 ] ), 0, 4 ); };
+	requestAnimationFrame( f );
+	await wait( 100 );
+	scope.reset();
+	await wait( 300 );
+	r = scope.report();
+	check( 'counts draw calls of an extension', r.drawCalls === 2 && r.objects === 5 && r.vertices === 33, [ r.drawCalls, r.objects, r.vertices ] );
+
+}
+
+const before = scope.report().shadersBuilt, text = `void main() { ${ newShader( 'vec4', 'gl_FragCoord' ) } color = v; }`;
+gl.useProgram( createProgram( gl, FULL_SCREEN, text ) );
+gl.useProgram( createProgram( gl, FULL_SCREEN, text ) );
+gl.useProgram( light );
+r = scope.report();
+check( 'notices that a shader was built twice', r.shadersBuilt - before === 2 && r.shadersBuiltTwice === 1, [ r.shadersBuilt - before, r.shadersBuiltTwice ] );
+noError( 'drawing' );
+
+// The GPU test must leave the game as it was, also if the game uses the scissor itself.
+
+gl.enable( gl.SCISSOR_TEST );
+gl.scissor( 1, 2, 30, 40 );
+let result = await scope.testGpu( { rounds: 1, seconds: 0.2 } ).catch( ( error ) => error );
+check( 'the GPU test gives an answer', result.frameMs >= 0 && result.text.startsWith( 'GPU test:' ), result.text || String( result ) );
+check( 'the GPU test puts the scissor back', gl.isEnabled( gl.SCISSOR_TEST ) && String( gl.getParameter( gl.SCISSOR_BOX ) ) === '1,2,30,40', [ gl.isEnabled( gl.SCISSOR_TEST ), String( gl.getParameter( gl.SCISSOR_BOX ) ) ] );
+gl.disable( gl.SCISSOR_TEST );
+noError( 'GPU test' );
+
+// Nothing drawn, panel, going back
+
+drawing = false;
+await wait( 200 );
+scope.reset();
+await wait( 300 );
+check( 'says so when nothing is drawn', /No drawing was seen/.test( scope.text() ), scope.text().split( '\n' )[ 1 ] );
+drawing = true;
+requestAnimationFrame( loop );
+
+const panel = showPanel(), box = document.querySelector( 'section[aria-label=stutterscope]' );
+check( 'the panel shows the answer', box?.innerText.includes( 'frames per second' ), box?.innerText.slice( 0, 60 ) );
+check( 'the panel lies above everything else', box?.showPopover === undefined || box.matches( ':popover-open' ) );
+check( 'the panel uses the running recorder', panel.scope === scope );
+panel.close();
+check( 'the panel can be closed', document.querySelector( 'section' ) === null );
+check( 'stop() puts every function back', restored().length === 0 && window.requestAnimationFrame === raf, restored() );
+const pacing = paceFrames(), again = diagnose();
+await wait( 100 );
+pacing.stop();
+again.stop();
+check( 'two parts can be stopped in any order', restored().length === 0 && window.requestAnimationFrame === raf, restored() );
+check( 'a new recorder can be started', again !== scope && again.report().frames >= 0 );
+
+// WebGL 1
+
+const old = document.createElement( 'canvas' ).getContext( 'webgl' );
+
+if ( old !== null ) {
+
+	const third = diagnose(), clear = () => { old.clear( old.COLOR_BUFFER_BIT ); if ( drawing ) requestAnimationFrame( clear ); };
+	drawing = false; // the WebGL 2 loop
+	await wait( 100 );
+	drawing = true;
+	requestAnimationFrame( clear );
+	third.reset();
+	await wait( 300 );
+	r = third.report();
+	check( 'WebGL 1: sees the drawing, and says that the GPU cannot be measured', r.drawnFrames > 0 && r.gpuMeasured === false, [ r.drawnFrames, r.gpuMeasured ] );
+	drawing = false;
+	third.stop();
+
+}
+
+// A game that draws in a worker
+
+if ( typeof OffscreenCanvas === 'function' ) {
+
+	const worker = new Worker( './worker.js', { type: 'module' } );
+	const answer = await new Promise( ( resolve ) => { worker.onmessage = ( event ) => resolve( event.data ); worker.onerror = ( event ) => resolve( { error: event.message || 'the worker did not start' } ); setTimeout( () => resolve( { error: 'no answer' } ), 20000 ); } );
+	worker.terminate();
+	if ( answer.missing ) check( `in a worker: not possible in this browser, ${ answer.missing }`, true );
+	else check( 'in a worker: records and names the cause', answer.main === 'script' && answer.drawnFrames > 0 && answer.restored, answer );
+
+}
+
+check( 'no WebGL errors', problems.length === 0, problems );
+await finish( { out } );
 </script>

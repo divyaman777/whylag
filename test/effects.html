@@ -1,0 +1,172 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: heavy effects</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// A game that runs well, with an effect (fog, an explosion) that is too much for the GPU for some pictures. As much is drawn as before. While it lasts,
+// something else happens that looks like the reason: small new shaders, new data, a question in every frame. And the other way round: new shaders that
+// take long, with a question in every frame, or used while the drawing is easy. diagnose() has to name what the slow frames really wait for. To know
+// that, the same pictures are played again without each single cause.
+// ?api=webgpu uses WebGPU, ?gpu=low-power or ?gpu=high-performance chooses the graphics chip. ?part=0 to ?part=2 plays a third of the games, less
+// than a minute each. The window has to be visible.
+
+import { diagnose } from '../src/diagnose.js';
+import { average, calibrate, calibrateQueue, createProgram, finish, finished, FULL_SCREEN, measureScreen, newShader, query, skip, wait } from './lib.js';
+
+const canvas = document.getElementById( 'canvas' ), data = new Uint8Array( 8 << 20 ).fill( 3 ), PICTURES = 220;
+let draw, jobs, load, queue = null; // jobs: what a game can do beside drawing. A new shader is used for the first time in the next picture
+
+if ( query.get( 'api' ) === 'webgpu' ) {
+
+	const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+	if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+	const device = await adapter.requestDevice(), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat();
+	device.lost.then( ( info ) => finish( { error: `The browser lost the graphics device: ${ info.message || info.reason }` } ) );
+	queue = device.queue;
+	context.configure( { device, format } );
+
+	const pipelineOf = ( topology, place, fragment ) => {
+
+		const module = device.createShaderModule( { code: `@vertex fn vertex( @builtin( vertex_index ) i: u32 ) -> @builtin( position ) vec4f { return ${ place }; }\n${ fragment }` } );
+		return device.createRenderPipeline( { layout: 'auto', primitive: { topology }, vertex: { module }, fragment: { module, targets: [ { format } ] } } );
+
+	};
+
+	const heavy = pipelineOf( 'triangle-list', 'vec4f( vec2f( f32( i & 1 ), f32( i >> 1 ) ) * 4.0 - 1.0, 0.0, 1.0 )', '@group( 0 ) @binding( 0 ) var<uniform> work: u32;\n@fragment fn fragment( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { var a = p.x * 0.01; for ( var i = 0u; i < work; i ++ ) { a = sin( a + p.y ); } return vec4f( a, 0.2, 0.3, 1.0 ); }' );
+	const newSmall = ( text = `return vec4f( ${ Math.random().toFixed( 8 ) }, ${ Math.random().toFixed( 8 ) }, 0.0, 1.0 );` ) => pipelineOf( 'point-list', 'vec4f( 0.0, 0.0, 0.0, 1.0 )', `@fragment fn fragment( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { ${ text } }` );
+	const work = device.createBuffer( { size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } ), group = device.createBindGroup( { layout: heavy.getBindGroupLayout( 0 ), entries: [ { binding: 0, resource: { buffer: work } } ] } );
+	const target = device.createBuffer( { size: data.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX } );
+	let small = newSmall();
+
+	draw = ( n ) => {
+
+		queue.writeBuffer( work, 0, new Uint32Array( [ n ] ) );
+		const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+		pass.setPipeline( heavy );
+		pass.setBindGroup( 0, group );
+		pass.draw( 3 );
+		pass.setPipeline( small );
+		pass.draw( 1 );
+		pass.end();
+		queue.submit( [ encoder.finish() ] );
+
+	};
+
+	jobs = { shader: () => { small = newSmall(); }, data: () => queue.writeBuffer( target, 0, data ), long: () => { small = newSmall( `${ newShader( 'var', 'p' ) }return v;` ); } };
+
+} else {
+
+	const gl = canvas.getContext( 'webgl2', { antialias: false } ), buffer = gl.createBuffer(), pixel = new Uint8Array( 4 ), point = 'void main() { gl_Position = vec4( 0.0, 0.0, 0.0, 1.0 ); gl_PointSize = 1.0; }';
+	const heavy = createProgram( gl, FULL_SCREEN, 'uniform int work; void main() { float a = gl_FragCoord.x * 0.01; for ( int i = 0; i < work; i ++ ) a = sin( a + gl_FragCoord.y ); color = vec4( a, 0.2, 0.3, 1.0 ); }' ), work = gl.getUniformLocation( heavy, 'work' );
+	const newSmall = () => createProgram( gl, point, `void main() { color = vec4( ${ Math.random().toFixed( 8 ) }, ${ Math.random().toFixed( 8 ) }, 0.0, 1.0 ); }` );
+	let small = newSmall(), big = [], count = 1;
+
+	draw = ( n ) => {
+
+		gl.useProgram( heavy );
+		gl.uniform1i( work, n );
+		gl.drawArrays( gl.TRIANGLES, 0, 3 );
+		for ( const program of [ small, ...big ] ) { gl.useProgram( program ); gl.drawArrays( gl.POINTS, 0, 1 ); }
+		for ( const program of big ) gl.deleteProgram( program );
+		big = [];
+
+	};
+
+	jobs = {
+		shader: () => { gl.deleteProgram( small ); small = newSmall(); },
+		data: () => { gl.bindBuffer( gl.ARRAY_BUFFER, buffer ); gl.bufferData( gl.ARRAY_BUFFER, data, gl.STATIC_DRAW ); },
+		question: () => gl.getError(),
+		slow: ( n = count ) => { for ( let i = 0; i < n; i ++ ) big.push( createProgram( gl, point, `void main() { ${ newShader( 'vec4', 'gl_FragCoord' ) } color = v; }` ) ); },
+		long: () => jobs.slow( Math.ceil( count / 3 ) )
+	};
+
+	// So many new shaders at once that it takes about 300 ms. On some computers a single one is enough.
+
+	const cost = () => { const t = performance.now(); jobs.slow(); draw( 1 ); gl.readPixels( 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel ); return performance.now() - t; };
+	cost(); // the first one takes longer
+	for ( let ms = cost(); ms < 250 && count < 16; ms = cost() ) count = Math.min( 16, Math.max( count + 1, Math.round( count * 300 / ms ) ) );
+
+}
+
+/** Plays the pictures of a game and gives the length of each frame. The effect lasts for 24 of 110 pictures. */
+const play = ( mix ) => new Promise( ( resolve ) => {
+
+	const times = [], n = Math.max( 1, Math.round( load * ( mix.gpu || 0 ) / 45 ) );
+	let i = 0, last = 0;
+
+	const loop = ( t ) => {
+
+		if ( i > 0 ) times.push( t - last );
+		last = t;
+		if ( i === PICTURES ) return resolve( times );
+
+		const step = i < 30 ? 110 : ( i - 30 ) % 110, effect = step < 24;
+		if ( effect && step % mix.data === 0 ) jobs.data();
+		draw( effect ? n : 1 );
+		if ( effect && step % mix.shader === 0 ) jobs.shader();
+		if ( effect && step % mix.long === 0 ) jobs.long();
+		if ( mix.slow && i % 50 === 40 ) jobs.slow();
+		if ( mix.question ) jobs.question();
+		i ++;
+		requestAnimationFrame( loop );
+
+	};
+
+	requestAnimationFrame( loop );
+
+} );
+
+const CAUSES = { gpu: [ 'gpu' ], shader: [ 'building', 'shader', 'pipeline' ], data: [ 'upload' ], question: [ 'read' ], slow: [ 'building', 'shader' ], long: [ 'building', 'shader', 'pipeline' ] };
+const NAMES = { gpu: ( ms ) => `effect of ${ ms } ms`, shader: ( n ) => `small shader every ${ n }`, data: ( n ) => `8 MiB every ${ n }`, question: () => 'question in every frame', slow: () => 'slow shader', long: ( n ) => `slow shader every ${ n }` };
+const parts = [ ...[ 40, 60 ].map( ( gpu ) => [ { gpu }, { gpu, shader: 3 }, { gpu, shader: 6 }, { gpu, question: 1 }, { gpu, data: 6 } ] ), [ { slow: 1, question: 1 }, { long: 3 } ] ].map( ( mixes ) => mixes.filter( ( mix ) => Object.keys( mix ).every( ( name ) => name === 'gpu' || name in jobs ) ) );
+const mixes = query.has( 'part' ) ? parts[ query.get( 'part' ) ] : parts.flat();
+if ( mixes.length === 0 ) await skip( 'WebGPU has no getError()' );
+
+const rest = async () => { if ( queue === null ) await wait( 200 ); else await finished( queue ); };
+await measureScreen( () => draw( 1 ) );
+load = queue === null ? await calibrate( draw, 32, 45, 40000 ) : await calibrateQueue( queue, draw, 32, 45, 40000 );
+const scope = diagnose(), out = [], played = {};
+
+const timesOf = async ( mix ) => {
+
+	const key = JSON.stringify( mix );
+	if ( key in played === false ) { played[ key ] = await play( mix ); await rest(); }
+	return played[ key ];
+
+};
+
+for ( const mix of mixes ) {
+
+	await rest();
+	scope.reset();
+	const times = played[ JSON.stringify( mix ) ] = await play( mix ), r = scope.report(), top = r.causes[ 0 ];
+	await rest();
+
+	// How much shorter the slow frames are without each cause. All games show the same pictures, so the slowest frames of two games are compared, as many
+	// as are slow in the first. If there are none, there is nothing to name.
+
+	const count = times.filter( ( ms ) => ms > 50 ).length, slowest = ( list ) => average( [ ...list ].sort( ( a, b ) => b - a ).slice( 0, count ) ), gains = {};
+
+	for ( const name of Object.keys( mix ) ) {
+
+		const { [ name ]: one, ...others } = mix, without = await timesOf( others );
+		for ( const cause of CAUSES[ name ] ) gains[ cause ] = count === 0 ? 0 : 1 - slowest( without ) / slowest( times );
+
+	}
+
+	const clear = times.filter( ( ms ) => ms > 52 ).length >= 2, isRight = clear === false || gains[ top?.cause ] >= 0.85 * Math.max( ...Object.values( gains ) );
+
+	// Heavy pictures with small shaders look exactly like light ones with shaders that are built once more at the first draw. The library has to say so.
+
+	const ok = isRight ? true : [ 'shader', 'building' ].includes( top?.cause ) && top.hint.includes( 'cannot be told' ) ? null : false;
+	out.push( { name: Object.entries( mix ).map( ( [ name, x ] ) => NAMES[ name ]( x ) ).join( ', ' ), ok, top: top?.cause ?? null, share: + ( top?.share ?? 0 ).toFixed( 2 ), gains: Object.fromEntries( Object.entries( gains ).map( ( [ cause, x ] ) => [ cause, + x.toFixed( 2 ) ] ) ), slow: count, slowMs: count === 0 ? 0 : + slowest( times ).toFixed( 1 ), says: r.causes.slice( 0, 4 ).map( ( c ) => `${ c.cause } ${ c.share.toFixed( 2 ) }` ).join( ', ' ), main: r.main, steady: r.steady } );
+
+}
+
+scope.stop();
+await finish( { load, out } );
+</script>

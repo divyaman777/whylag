@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shader warm-up: three.js r128 from a script tag</title>
+<style>
+	body { margin: 0; overflow: hidden; background: #112; color: white; font: 16px system-ui, sans-serif; }
+	#loading { position: fixed; inset: 0; display: grid; place-content: center; background: #112; }
+	#info { position: fixed; left: 12px; top: 12px; }
+</style>
+<div id="info"></div>
+<div id="loading"><label>Loading <progress id="bar" value="0"></progress></label></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+
+	const renderer = new THREE.WebGLRenderer( { antialias: true } );
+	renderer.setSize( innerWidth, innerHeight );
+	renderer.shadowMap.enabled = true;
+	renderer.outputEncoding = THREE.sRGBEncoding;
+	document.body.prepend( renderer.domElement );
+
+	const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera( 60, innerWidth / innerHeight, 0.1, 100 );
+	scene.fog = new THREE.Fog( 0x112233, 5, 30 );
+
+	const sun = new THREE.DirectionalLight( 0xffffff, 1 );
+	sun.position.set( 3, 8, 5 );
+	sun.castShadow = true;
+	scene.add( sun, new THREE.HemisphereLight( 0x88aaff, 0x443322, 0.6 ) );
+
+	// 24 objects around the player. Each has other features, so three.js needs another shader for each of them.
+
+	const picture = new THREE.DataTexture( new Uint8Array( [ 255, 255, 255, 255, 90, 90, 90, 255, 90, 90, 90, 255, 255, 255, 255, 255 ] ), 2, 2, THREE.RGBAFormat );
+	picture.needsUpdate = true;
+	const geometry = new THREE.TorusKnotGeometry( 0.6, 0.25, 100, 16 );
+
+	for ( let i = 0; i < 24; i ++ ) {
+
+		const material = new THREE.MeshPhysicalMaterial( { color: new THREE.Color().setHSL( i / 24, 0.6, 0.5 ), roughness: 0.4 } );
+		if ( i & 1 ) material.map = picture;
+		if ( i & 2 ) material.flatShading = true;
+		if ( i & 4 ) material.roughnessMap = picture;
+		if ( i & 8 ) material.bumpMap = picture;
+		if ( i & 16 ) material.side = THREE.DoubleSide;
+
+		const object = new THREE.Mesh( geometry, material );
+		object.position.set( 6 * Math.sin( i / 24 * 2 * Math.PI ), 0, - 6 * Math.cos( i / 24 * 2 * Math.PI ) );
+		object.castShadow = object.receiveShadow = true;
+		scene.add( object );
+
+	}
+
+	// This one appears later in the game.
+
+	const ghost = new THREE.Mesh( geometry, new THREE.MeshToonMaterial( { color: 0xffffff, transparent: true, opacity: 0.5 } ) );
+	ghost.position.set( 0, 2.5, 0 );
+	ghost.scale.setScalar( 3 );
+
+	// Draws one frame. The game and the warm-up use the same function.
+
+	const frame = () => renderer.render( scene, camera );
+
+	function play() {
+
+		document.querySelector( '#loading' ).remove();
+
+		const info = document.querySelector( '#info' ), built = renderer.info.programs.length, start = performance.now();
+
+		renderer.setAnimationLoop( () => {
+
+			const seconds = ( performance.now() - start ) / 1000;
+			camera.rotation.y = - seconds;
+			if ( seconds > 3 ) { scene.add( ghost ); ghost.rotation.y = seconds; }
+			frame();
+			info.textContent = `${ built } shaders were built behind the loading screen, ${ renderer.info.programs.length - built } while playing`;
+
+		} );
+
+	}
+
+	// Normal scripts load modules with import(). Open this page with ?without to see the game without the warm-up.
+
+	const bar = document.querySelector( '#bar' );
+
+	if ( location.search === '?without' ) play();
+	else import( '../src/three-warmup.js' ) // in your own project: a copy of this file, or https://cdn.jsdelivr.net/npm/stutterscope/src/three-warmup.js
+		.then( ( { warmUp } ) => warmUp( { renderer, scene, frame, extra: [ ghost ], onProgress: ( done ) => { bar.value = done; } } ) )
+		.catch( ( error ) => console.error( error ) )
+		.then( play );
+
+</script>

@@ -63,19 +63,91 @@ for ( const [ name, [ cause, frame, cost ] ] of Object.entries( cases ) ) test( 
 
 } );
 
-test( 'a small read in front of a slow GPU is not the cause, because without it nothing would be faster', async () => {
+// If every frame is late, the next one can come before the looks of the last one. They bring old news then.
 
-	const speed = async ( frame, cost ) => { start(); Object.assign( browser.cost, cost ); browser.play( frame ); await browser.run( 500 ); await record( 5000 ); const r = scope.report(); scope.stop(); browser.close(); return r; };
-	const work = ( ms, read ) => ( i, gl ) => { browser.busy( ms ); triangle( gl ); if ( read ) gl.readPixels( 0, 0, 1, 1 ); };
+for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const first of [ 'order', 'timer', 'message' ] ) test( `a timer in every frame is named, also if the looks at the GPU come late (${ like }, ${ first })`, async () => {
 
-	for ( const [ script, gpu ] of [ [ 2, 50 ], [ 10, 45 ], [ 25, 25 ], [ 40, 12 ] ] ) {
+	start( { eager: true, like, first } );
+	browser.cost.pixels = 2;
+	browser.play( ( i, gl ) => { triangle( gl ); setTimeout( () => browser.busy( 38 ), 0 ); } );
+	await browser.run( 500 );
+	scope.reset();
+	await browser.run( 2000 );
+	const { causes } = scope.report();
+	assert.equal( causes[ 0 ].cause, 'outside' );
+	assert.ok( causes[ 0 ].share > 0.9, `${ causes[ 0 ].share }` );
 
-		const slow = await speed( work( script, true ), { pixels: gpu } ), fixed = await speed( work( script, false ), { pixels: gpu } );
-		const saved = slow.usualFrameMs - fixed.usualFrameMs, share = slow.causes.find( ( c ) => c.cause === 'read' ).share;
-		near( share * slow.usualFrameMs, saved, 1, `what the read costs with ${ script } ms of script and ${ gpu } ms of GPU` );
-		if ( script !== gpu ) assert.equal( slow.main, script < gpu ? 'gpu' : 'script' );
+} );
+
+// Found in Unity games. The page's own task can run between the looks after a frame. The looks behind it still bring the news from before it.
+// Many pages have a second frame function, for example for a frame counter, and so there are more looks per frame.
+
+for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const kind of [ 'a timer', 'a message' ] ) test( `work between the looks at the GPU is not the GPU: ${ kind } (${ like })`, async () => {
+
+	for ( const first of [ 'order', 'timer', 'message' ] ) for ( const gpuMs of [ 1, 5 ] ) for ( const loops of [ 1, 2 ] ) {
+
+		start( { refresh: 6, ahead: 2, like, first } );
+		if ( loops === 2 ) browser.play( () => {} );
+		browser.cost.pixels = gpuMs;
+		const channel = new MessageChannel(), order = kind === 'a message' ? () => channel.port2.postMessage( 0 ) : () => setTimeout( () => browser.busy( 70 ), 0 );
+		channel.port1.onmessage = () => browser.busy( 70 );
+		browser.play( ( i, gl ) => { if ( i % 30 === 0 ) order(); browser.busy( 4 ); if ( i % 30 === 10 ) order(); triangle( gl ); if ( i % 30 === 20 ) order(); } );
+		await browser.run( 500 );
+		await record( 4000 );
+		const [ c ] = scope.report().causes, all = scope.frames().filter( ( f ) => f.ms > 35 );
+		assert.equal( c.cause, 'outside', `${ first }, GPU ${ gpuMs } ms, ${ loops } frame functions` );
+		near( c.share, 1 - 6 / ( all.reduce( ( sum, f ) => sum + f.ms, 0 ) / all.length ), 0.1, `${ first }, GPU ${ gpuMs } ms, ${ loops } frame functions, share` );
+		scope.stop();
+		browser.close();
 
 	}
+
+} );
+
+// Measured in Chrome with WebGPU: the graphics process takes about 3.4 times as long for new data as the page, and the GPU goes on drawing.
+
+const uploads = {
+	'a large upload in every frame': { pixels: 2, mib: 64, every: 1, cause: 'upload' },
+	'a large upload now and then': { pixels: 2, mib: 128, every: 20, cause: 'upload' },
+	'a large upload now and then, while the GPU is the limit': { pixels: 20, mib: 192, every: 20, cause: 'upload' },
+	'uploads beside a slow GPU cost nothing': { pixels: 50, mib: 16, every: 1, cause: 'gpu' },
+	'uploads beside a slow GPU, now and then': { pixels: 50, mib: 16, every: 10, cause: 'gpu' }
+};
+
+for ( const [ name, { pixels, mib, every, cause } ] of Object.entries( uploads ) ) for ( const way of [ 'writeBuffer', 'mapped memory' ] ) test( `WebGPU names ${ cause }: ${ name } (${ way })`, async () => {
+
+	const data = new Uint8Array( mib << 20 );
+
+	const play = async ( size, load ) => {
+
+		start( { ahead: 2 } );
+		Object.assign( browser.cost, { pixels: load, mib: 0.17, mibAgain: 0.6, mibGpu: 0.12 } );
+
+		browser.play( ( i ) => {
+
+			const { device } = browser;
+			device.createCommandEncoder();
+			if ( size > 0 && i % every === 0 && way === 'writeBuffer' ) device.queue.writeBuffer( null, 0, data, 0, size << 20 );
+			if ( size > 0 && i % every === 0 && way === 'mapped memory' ) { const buffer = device.createBuffer( { size: size << 20, usage: 4, mappedAtCreation: true } ); buffer.getMappedRange(); buffer.unmap(); }
+			device.queue.submit( [ {} ] );
+
+		} );
+
+		await browser.run( 1000 );
+		scope.reset();
+		await browser.run( 6000 );
+		const r = scope.report(), ms = 1000 * r.seconds / r.frames, said = {};
+		for ( const [ causes, whole ] of [ [ r.causes, r.slowMs ], [ r.otherCauses, 1000 * r.seconds - r.slowMs ] ] ) for ( const x of causes ) said[ x.cause ] = ( said[ x.cause ] || 0 ) + x.share * whole / r.frames;
+		scope.stop();
+		browser.close();
+		return { r, ms, said };
+
+	};
+
+	const { r, ms, said } = await play( mib, pixels ), without = ( cause === 'upload' ? await play( 0, pixels ) : await play( mib, 0 ) ).ms;
+	assert.equal( ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ].cause, cause );
+	near( Math.max( browser.refresh, ms - said[ cause ] ), without, 0.15 * ms, 'milliseconds per frame without it' );
+	if ( every === 1 && cause === 'gpu' ) assert.equal( r.causes[ 0 ].hint, '', 'does not send people to the uploads' );
 
 } );
 
@@ -150,6 +222,180 @@ test( 'WebGL 1 says honestly that it cannot see the GPU', async () => {
 
 } );
 
+for ( const like of [ 'chrome', 'firefox', 'safari' ] ) test( `a timer of the page right after a frame is not the GPU, although the GPU is the limit (${ like })`, async () => {
+
+	start( { like } );
+	browser.cost.pixels = 50;
+	browser.play( ( i, gl ) => { triangle( gl ); setTimeout( () => browser.busy( 20 ), 0 ); } );
+	await browser.run( 300 );
+	await record( 2000 );
+	const r = scope.report(), frames = scope.frames();
+	assert.equal( r.main, 'gpu' );
+	near( r.causes[ 0 ].share, 0.6, 0.05, 'share of the GPU' );
+	near( total( frames, 'outside' ) / frames.length, 20, 1.5, 'work outside' );
+	assert.deepEqual( r.causes[ 0 ].next.cause, 'outside' );
+
+} );
+
+// The GPU still had work when the frame function ended, but not for as long as the timer took.
+
+for ( const webgpu of [ false, true ] ) test( `a long timer now and then is named, whatever the GPU does (${ webgpu ? 'WebGPU' : 'WebGL' })`, async () => {
+
+	for ( const ms of [ 4, 20, 35 ] ) for ( const eager of [ false, true ] ) {
+
+		const play = async ( timer ) => {
+
+			start( { refresh: 6, ahead: 2, eager } );
+			browser.cost.pixels = ms;
+			browser.play( ( i, gl ) => { if ( webgpu ) { browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); } else triangle( gl ); } );
+			const again = () => { browser.busy( 70 ); setTimeout( again, 160 ); };
+			if ( timer ) setTimeout( again, 160 );
+			await browser.run( 1000 );
+			await record( 4000 );
+			const list = scope.frames(), slow = list.filter( ( f ) => f.ms > 50 ), used = timer ? slow : list, r = scope.report();
+			scope.stop();
+			browser.close();
+			return { r, ms: used.reduce( ( sum, f ) => sum + f.ms, 0 ) / used.length };
+
+		};
+
+		const { r, ms: long } = await play( true ), usual = ( await play( false ) ).ms;
+		assert.equal( r.causes[ 0 ].cause, 'outside', `GPU ${ ms } ms` );
+		near( r.causes[ 0 ].share, ( long - usual ) / long, 0.15, `GPU ${ ms } ms, share` );
+
+	}
+
+} );
+
+// Assets that arrive during play are often sent to the GPU, built or read in a timer or a promise.
+
+for ( const [ cause, cost, work ] of [
+	[ 'upload', { mib: 0.8 }, ( gl, data ) => gl.bufferData( 0, data, 0 ) ],
+	[ 'shader', { build: 70 }, ( gl ) => { const p = gl.createProgram(); gl.linkProgram( p ); gl.getProgramParameter( p, gl.LINK_STATUS ); } ],
+	[ 'read', { trip: 3.5 }, ( gl ) => { for ( let i = 0; i < 20; i ++ ) gl.readPixels( 0, 0, 1280, 720 ); } ],
+	[ 'script', {}, null ] // in the frame function itself
+] ) test( `names rare work while the GPU is the limit: ${ cause }`, async () => {
+
+	const data = new Uint8Array( 90 << 20 );
+
+	for ( const ms of [ 20, 35 ] ) for ( const eager of [ false, true ] ) {
+
+		const play = async ( rare ) => {
+
+			start( { refresh: 6, ahead: 3, eager } );
+			Object.assign( browser.cost, { pixels: ms, ...cost } );
+			let late = 0;
+			browser.play( ( i, gl ) => { triangle( gl ); if ( rare && work === null && browser.time > late ) { late = browser.time + 400; browser.busy( 80 ); } } );
+			const again = () => { work( browser.context, data ); setTimeout( again, 300 ); };
+			if ( rare && work !== null ) setTimeout( again, 300 );
+			await browser.run( 1000 );
+			await record( 4000 );
+			const list = scope.frames(), used = rare ? list.filter( ( f ) => f.ms > 50 ) : list, r = scope.report();
+			scope.stop();
+			browser.close();
+			return { r, ms: used.reduce( ( sum, f ) => sum + f.ms, 0 ) / used.length };
+
+		};
+
+		const { r, ms: long } = await play( true ), usual = ( await play( false ) ).ms;
+		assert.equal( r.causes[ 0 ].cause, cause, `GPU ${ ms } ms${ eager ? ', eager' : '' }: ${ r.causes.map( ( c ) => `${ c.cause } ${ c.share.toFixed( 2 ) }` ).join( ', ' ) }, real ${ ( ( long - usual ) / long ).toFixed( 2 ) }` );
+		assert.ok( r.causes[ 0 ].share > ( long - usual ) / long - 0.15, `GPU ${ ms } ms: ${ r.causes[ 0 ].share.toFixed( 2 ) }, real ${ ( ( long - usual ) / long ).toFixed( 2 ) }` ); // it can be more: the page does not know how long the GPU needs
+
+	}
+
+} );
+
+// The page hears nothing from the GPU while it works. So the time until a picture is finished is not known then, and pacing would not help.
+
+for ( const webgpu of [ false, true ] ) test( `does not take the length of a slow frame function for a delay of the GPU (${ webgpu ? 'WebGPU' : 'WebGL' })`, async () => {
+
+	start( { refresh: 6, ahead: 3, eager: true } );
+	browser.cost.pixels = 5;
+	browser.play( ( i, gl ) => { browser.busy( 120 ); if ( webgpu ) { browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); } else triangle( gl ); } );
+	await browser.run( 1000 );
+	await record( 3000 );
+	const r = scope.report();
+	assert.equal( r.main, 'script' );
+	assert.ok( r.gpuLagMs === null || r.gpuLagMs < 10, `${ r.gpuLagMs } ms` );
+	assert.doesNotMatch( scope.text(), /paceFrames/ );
+
+} );
+
+test( 'counts the pictures the GPU really finishes, also when they have been piling up for a long time', async () => {
+
+	start( { refresh: 16, ahead: Infinity } ); // a canvas that cannot be seen: Chrome does not hold the page back then
+	browser.cost.pixels = 100;
+	browser.play( () => { browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); } );
+	await browser.run( 40000 );
+
+	for ( const seconds of [ 5, undefined ] ) {
+
+		const r = scope.report( seconds );
+		assert.equal( r.main, 'gpu' );
+		assert.equal( r.late, true );
+		near( r.fps, 62.5, 1, 'pictures ordered' );
+		near( r.gpuFps, 10, 0.5, 'pictures finished' );
+
+	}
+
+} );
+
+test( 'a lost WebGPU device does not count as a slow GPU for ever', async () => {
+
+	start();
+	browser.play( () => { browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); } );
+	await browser.run( 1000 );
+	browser.device.lose();
+	await browser.run( 500 );
+	await record( 2000 );
+	const r = scope.report();
+	assert.equal( r.main, null );
+	assert.equal( r.late, false );
+	near( total( scope.frames(), 'gpu' ), 0, 1, 'waiting for the GPU' );
+
+} );
+
+for ( const sleepy of [ false, true ] ) test( `WebGPU: tells a slow page from a slow GPU${ sleepy ? ', also in a Firefox that answers late' : '' }`, async () => {
+
+	for ( const [ cause, work, pixels ] of [ [ 'script', 45, 10 ], [ 'gpu', 10, 45 ] ] ) {
+
+		start( { sleepy, like: sleepy ? 'firefox' : 'chrome' } );
+		browser.cost.pixels = pixels;
+		browser.play( () => { browser.device.createCommandEncoder(); browser.busy( work ); browser.device.queue.submit( [ {} ] ); } );
+		await browser.run( 500 );
+		await record( 2000 );
+		const r = scope.report();
+		assert.equal( r.main, cause );
+		assert.ok( r.causes[ 0 ].share > 0.75, `${ cause }: ${ r.causes[ 0 ].share }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'WebGPU: counts the data that is sent through mapped memory', async () => {
+
+	start();
+	browser.cost.mib = 1;
+
+	browser.play( ( i ) => {
+
+		const send = browser.device.createBuffer( { size: 6 << 20, usage: 0x20 } ), get = browser.device.createBuffer( { size: 50 << 20, usage: 1 } );
+		send.getMappedRange( 0, 2 << 20 );
+		send.getMappedRange( 2 << 20 );
+		send.unmap();
+		get.getMappedRange(); // reading a result
+		if ( i === - 1 ) get.unmap();
+		browser.device.queue.submit( [ {} ] );
+
+	} );
+
+	await record( 500 );
+	near( scope.report().mostUploadedMiB, 6, 0.01, 'data in one frame' );
+
+} );
+
 test( 'stop() ends the recording: nothing is added later, and the answer stays', async () => {
 
 	start();
@@ -188,6 +434,20 @@ test( 'time in a hidden tab is no stutter', async () => {
 	await browser.run( 300 );
 	assert.ok( scope.report().longestFrameMs < 15 );
 	assert.ok( scope.report().frames > 50 );
+
+} );
+
+test( 'the time a player needs to answer a question is no stutter', async () => {
+
+	start();
+	let answer = null;
+	browser.play( ( i, gl ) => { triangle( gl ); if ( i === 50 ) answer = confirm( 'Again?' ); if ( i === 80 ) setTimeout( () => confirm(), 0 ); } );
+	await browser.run( 12000 );
+	const r = scope.report();
+	assert.equal( answer, true );
+	assert.equal( r.main, null );
+	assert.ok( r.longestFrameMs < 15 );
+	near( r.fps, 100, 1, 'frames per second' );
 
 } );
 
@@ -235,9 +495,10 @@ test( 'counts draw calls and vertices, also in copies and in calls that draw man
 	} );
 	await record( 500 );
 	const r = scope.report();
-	assert.equal( r.drawCalls, 6 );
+	assert.equal( r.drawCalls, 4 );
+	assert.equal( r.objects, 6 );
 	assert.equal( r.vertices, 6 + 30 + 1000 + 600 );
-	assert.match( scope.text(), /6 draw calls, 1,636 vertices/ );
+	assert.match( scope.text(), /4 draw calls for 6 objects, 1,636 vertices/ );
 
 } );
 
@@ -284,5 +545,592 @@ test( 'a second call gives the running recorder, after stop() there is a new one
 	const next = diagnose();
 	assert.notEqual( next, scope );
 	next.stop();
+
+} );
+
+// Found by an independent review of the first version. Each of these gave a wrong answer once.
+
+// The share of the slow frames, or of all frames if none is slow
+
+const shareOf = ( cause ) => { const r = scope.report(); return ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes ).find( ( c ) => c.cause === cause )?.share ?? 0; };
+
+test( 'a question that the browser answers itself does not hide the wait in the next one', async () => {
+
+	for ( const first of [ null, ( gl ) => gl.getParameter( 0x8CA6 ), ( gl ) => gl.isEnabled( 0x0B71 ) ] ) for ( const second of [ ( gl ) => gl.readPixels( 0, 0, 1, 1, 0, 0, new Uint8Array( 4 ) ), ( gl ) => gl.readPixels(), ( gl ) => gl.getError() ] ) {
+
+		start();
+		browser.cost.pixels = 45;
+		browser.play( ( i, gl ) => { triangle( gl ); first?.( gl ); second( gl ); } );
+		await browser.run( 500 );
+		await record( 2000 );
+		assert.equal( scope.report().main, 'gpu' ); // without the question, the GPU would still need 45 ms
+		assert.ok( shareOf( 'gpu' ) > 0.9 );
+		assert.ok( shareOf( 'read' ) < 0.1 );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'two questions in a row: only the first one waits', async () => {
+
+	start();
+	Object.assign( browser.cost, { pixels: 20, trip: 5 } );
+	browser.play( ( i, gl ) => { triangle( gl ); gl.getError(); gl.getError(); } );
+	await browser.run( 500 );
+	await record( 2000 );
+	assert.equal( scope.report().otherCauses[ 0 ].cause, 'gpu' );
+	near( shareOf( 'gpu' ), 24 / 30, 0.02, 'share of the GPU' );
+
+} );
+
+// Godot asks one harmless question in every frame, between its draw calls. Chrome's graphics process answers it, but it may be only so far ahead
+// of the GPU: measured, the question took 12 ms per frame, and without it the game was not faster at all. All the waiting is in the question here,
+// the next frame function comes at once. The wait shows that the GPU was at work meanwhile. That it was at work before as well turns out later.
+
+test( 'a question that waits because the GPU is far behind is not the reason', async () => {
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const eager of [ false, true ] ) for ( const lead of [ 60, 90 ] ) for ( const [ before, after ] of [ [ 24, 1 ], [ 12, 13 ], [ 1, 24 ] ] ) {
+
+		start( { like, eager, lead, ahead: 9 } );
+		browser.cost.command = 1;
+		browser.play( ( i, gl ) => {
+
+			for ( let k = 0; k < 20; k ++ ) { triangle( gl ); browser.busy( before / 20 ); }
+			gl.getParameter( 0x0C11 );
+			for ( let k = 0; k < 20; k ++ ) { triangle( gl ); browser.busy( after / 20 ); }
+
+		} );
+		await browser.run( 1000 );
+		await record( 3000 );
+		const name = `${ like }${ eager ? ', eager' : '' }, ${ lead } ms ahead, ${ before } ms before the question`, r = scope.report();
+		near( r.slowMs / r.slowFrames, 40, 0.5, `${ name }: length of a frame` );
+		assert.equal( r.main, 'gpu', name );
+		near( shareOf( 'gpu' ), 15 / 40, 0.05, `${ name }: share of the GPU` );
+		for ( const cause of [ 'read', 'script' ] ) assert.ok( shareOf( cause ) < 0.1, `${ name }: ${ cause } ${ shareOf( cause ) }` ); // without them, the GPU still needs 40 ms
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'reading a few bytes into a large memory is a small question', async () => {
+
+	for ( const [ array, length ] of [ [ new Uint8Array( 64 ), undefined ], [ new Uint8Array( 256 << 20 ), 64 ] ] ) {
+
+		start();
+		browser.cost.pixels = 45;
+		browser.play( ( i, gl ) => { triangle( gl ); gl.getBufferSubData( 0, 0, array, 0, length ); } );
+		await browser.run( 500 );
+		await record( 1000 );
+		assert.equal( scope.report().main, 'gpu' );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'pixels of a 2D canvas are a question to the GPU only if a 3D picture was drawn into it', async () => {
+
+	for ( const with3D of [ false, true ] ) {
+
+		start();
+		Object.assign( browser.cost, with3D ? { pixels: 45 } : { pixels: 1, decode: 45 } );
+		const canvas = new CanvasRenderingContext2D();
+		browser.play( ( i, gl ) => { triangle( gl ); if ( with3D ) canvas.drawImage( gl.canvas, 0, 0 ); canvas.getImageData( 0, 0, 100, 100 ); } );
+		await browser.run( 500 );
+		await record( 2000 );
+		assert.equal( scope.report().main, with3D ? 'gpu' : 'read' );
+		assert.ok( shareOf( with3D ? 'gpu' : 'read' ) > 0.9 );
+		assert.ok( shareOf( with3D ? 'read' : 'gpu' ) < 0.1 );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// Chrome stops the page inside a WebGL call if too many commands are waiting. From outside, slow JavaScript between two draw calls looks the same.
+
+test( 'JavaScript between draw calls is not the GPU, even if the GPU is behind', async () => {
+
+	start( { refresh: 6, ahead: 2 } );
+	browser.cost.pixels = 30 / 400;
+	browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 200 && i % 20 === 0 ) browser.busy( 80 ); triangle( gl ); } } );
+	await browser.run( 1000 );
+	await record( 4000 );
+	const { causes } = scope.report();
+	assert.equal( causes[ 0 ].cause, 'script' );
+	near( causes[ 0 ].share, 50 / 80, 0.1, 'share' ); // without it, the frame would take 30 ms
+
+} );
+
+test( 'a page that is stopped between draw calls waits for the GPU', async () => {
+
+	start( { refresh: 6, ahead: 2, commands: 700 } );
+	browser.cost.pixels = 60 / 400;
+	browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) triangle( gl ); } );
+	await browser.run( 1000 );
+	await record( 4000 );
+	assert.equal( scope.report().main, 'gpu' );
+	assert.ok( shareOf( 'gpu' ) > 0.9 );
+
+} );
+
+// The question waits until the older picture is drawn. When the answer comes, nothing older is open any more. But the GPU was at work all the time, so
+// the JavaScript before the question costs nothing.
+
+for ( const like of [ 'chrome', 'safari' ] ) for ( const cheap of [ 0, 5 ] ) test( `a question at the end of the frame does not hide that the GPU was at work before it (${ like }${ cheap > 0 ? ', after some that do not wait' : '' })`, async () => {
+
+	start( { like, refresh: 6, ahead: 2, lead: 40, eager: true } );
+
+	browser.play( ( i, gl ) => {
+
+		for ( let k = 0; k < cheap; k ++ ) gl.isEnabled( 0x0C11 );
+		browser.cost.pixels = 40;
+		triangle( gl );
+		browser.busy( 25 );
+		browser.cost.pixels = 0.01;
+		for ( let k = 0; k < 40; k ++ ) triangle( gl ); // so nobody knows how much work the GPU has got since the last picture
+		gl.getParameter( 0x0C11 );
+
+	} );
+
+	await browser.run( 1000 );
+	await record( 4000 );
+	near( scope.report().fps, 25, 0.5, 'frames per second' );
+	assert.equal( scope.report().main, 'gpu', scope.text() );
+	near( shareOf( 'gpu' ), 15 / 40, 0.05, 'the GPU' );
+	near( shareOf( 'script' ), 0, 0.1, 'JavaScript' );
+	near( shareOf( 'read' ), 0, 0.1, 'the question' );
+
+} );
+
+test( 'fences are thrown away, and there is a second one per frame only while questions wait', async () => {
+
+	start( { refresh: 6, ahead: 2, lead: 40 } );
+	browser.cost.pixels = 40;
+	let asks = true, frames = 0;
+	browser.play( ( i, gl ) => { frames ++; triangle( gl ); if ( asks ) gl.getParameter( 0x0C11 ); } );
+	const count = async ( ms ) => { const before = [ frames, browser.fences.made ]; await browser.run( ms ); return ( browser.fences.made - before[ 1 ] ) / ( frames - before[ 0 ] ); };
+	await browser.run( 1000 );
+	near( await count( 4000 ), 2, 0.05, 'fences per frame' );
+	assert.ok( browser.fences.open <= 6, `${ browser.fences.open } are left` );
+	asks = false;
+	await browser.run( 6000 );
+	near( await count( 4000 ), 1, 0.05, 'fences per frame' );
+	assert.equal( browser.context.getError(), 0 );
+	scope.stop();
+	assert.equal( browser.fences.open, 0 );
+
+} );
+
+// The queue has a fixed size. So in a scene that does not change, it is full at the same call each time, and here that is never a draw call.
+
+test( 'a page that is always stopped in another call than a draw call waits for the GPU as well', async () => {
+
+	start( { refresh: 6, ahead: 4, commands: 1400, left: 2 } );
+	browser.cost.pixels = 60 / 400;
+	browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { gl.uniform1f(); triangle( gl ); } } );
+	await browser.run( 1000 );
+	await record( 4000 );
+	assert.equal( scope.report().main, 'gpu' );
+	assert.ok( shareOf( 'gpu' ) > 0.9 );
+
+} );
+
+test( 'draw calls are timed only now and then, which costs ten times as much as counting them', async () => {
+
+	const games = {
+		'the browser always stops the page at a uniform': [ 'gpu', { refresh: 6, ahead: 4, commands: 1400, left: 2 }, 60 / 400, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { gl.uniform1f(); triangle( gl ); } } ],
+		'at a draw call': [ 'gpu', { refresh: 6, ahead: 4, commands: 700, left: 2 }, 60 / 400, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) triangle( gl ); } ],
+		'the game works between two draw calls': [ 'script', { refresh: 6 }, 0.001, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 300 ) browser.busy( 50 ); triangle( gl ); } } ]
+	};
+
+	for ( const [ name, [ main, options, pixels, work ] ] of Object.entries( games ) ) {
+
+		start( options );
+		browser.cost.pixels = pixels;
+		browser.play( work );
+		await browser.run( 5000 );
+		const { now } = performance, before = scope.report().frames;
+		let clock = 0;
+		performance.now = () => { clock ++; return now.call( performance ); };
+		await browser.run( 15000 );
+		performance.now = now;
+		const r = scope.report(), frames = r.frames - before;
+		assert.equal( r.main, main, name );
+		assert.ok( ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ].share > 0.8, name );
+		assert.ok( frames > 200 && clock / frames < 300, `${ name }: the clock was asked ${ ( clock / frames ).toFixed( 0 ) } times per frame, for 400 draw calls` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'sees the draw calls of an extension that the game got before the recorder was started', async () => {
+
+	browser = fakeBrowser();
+	const extension = browser.context.getExtension( 'WEBGL_multi_draw' ), counts = new Int32Array( 40 ).fill( 300 );
+	browser.play( ( i, gl ) => { gl.clear( 0 ); extension.multiDrawElementsWEBGL( 4, counts, 0, 0, counts, 0, 40 ); } );
+	await browser.run( 500 );
+	scope = diagnose();
+	await browser.run( 500 );
+	await record( 1000 );
+	assert.equal( scope.report().objects, 40 );
+	assert.equal( scope.report().vertices, 12000 );
+
+} );
+
+// The usual way to get at the context of an engine is to ask its canvas once more.
+
+test( 'sees them also if somebody asks for the context again after the start', async () => {
+
+	browser = fakeBrowser();
+	const canvas = new HTMLCanvasElement(), gl = canvas.getContext( 'webgl2' ), extension = gl.getExtension( 'WEBGL_multi_draw' ), counts = new Int32Array( 40 ).fill( 300 );
+	gl.useProgram( gl.createProgram() );
+	browser.play( () => { gl.clear( 0 ); extension.multiDrawElementsWEBGL( 4, counts, 0, 0, counts, 0, 40 ); } );
+	await browser.run( 500 );
+	scope = diagnose();
+	assert.equal( canvas.getContext( 'webgl2' ), gl );
+	await browser.run( 500 );
+	assert.equal( scope.report().objects, 40 );
+
+} );
+
+test( 'a new context is left as it is: no extension is switched on that the game does not ask for', async () => {
+
+	start();
+	const native = browser.native.WebGL2RenderingContext.prototype, asked = [];
+	const canvas = new HTMLCanvasElement(), gl = canvas.getContext( 'webgl2' );
+	scope.stop();
+	native.getExtension = ( name ) => { asked.push( name ); return null; };
+	scope = diagnose();
+	assert.equal( canvas.getContext( 'webgl2' ), gl );
+	browser.play( () => triangle( gl ) );
+	await browser.run( 500 );
+	assert.deepEqual( asked, [] );
+
+} );
+
+test( 'an extension of an unknown context does no harm', async () => {
+
+	browser = fakeBrowser();
+	const other = new WebGL2RenderingContext(), extension = other.getExtension( 'WEBGL_multi_draw' ), counts = new Int32Array( 40 ).fill( 300 );
+	const second = Object.create( Object.getPrototypeOf( extension ) ); // of a context that never draws anything itself
+	browser.play( ( i, gl ) => { triangle( gl ); gl.getExtension( 'WEBGL_multi_draw' ); second.multiDrawElementsWEBGL( 4, counts, 0, 0, counts, 0, 40 ); } );
+	scope = diagnose();
+	await browser.run( 1000 );
+	assert.equal( scope.report().objects, 41 );
+	assert.deepEqual( browser.errors, [] );
+	let done = null;
+	scope.testGpu().then( ( r ) => { done = r; }, ( error ) => { done = error; } );
+	for ( let i = 0; i < 200 && done === null; i ++ ) await browser.run( 50 );
+	assert.ok( 'main' in done, String( done ) );
+	assert.deepEqual( browser.errors, [] );
+
+} );
+
+test( 'says that a clock with long steps is too rough, instead of guessing', async () => {
+
+	for ( const clock of [ 1, 1000 / 60, 100 ] ) {
+
+		start( { refresh: 1000 / 60, clock } );
+		browser.cost.pixels = 45;
+		browser.play( ( i, gl ) => triangle( gl ) );
+		await browser.run( 500 );
+		await record( 3000 );
+		const r = scope.report();
+		assert.equal( r.main, clock === 1 ? 'gpu' : null );
+		if ( clock === 1 ) assert.equal( r.clockMs, null ); else { near( r.clockMs, clock, 0.1, 'steps' ); assert.match( scope.text(), /only in steps of (17|100) ms.*too rough to find causes/ ); }
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'a pause of the processor while the clock is measured is not a rough clock', async () => {
+
+	let wrong = 0;
+
+	for ( let at = 5; at < 200; at += 5 ) for ( const clock of [ 0, 1 ] ) {
+
+		start( { refresh: 1000 / 60, clock } );
+		browser.play( ( i, gl ) => { triangle( gl ); browser.busy( 45 ); } );
+		await browser.run( 1000 );
+		let time = browser.time, looks = 0;
+		Object.defineProperty( browser, 'time', { get: () => time, set: ( t ) => { time = t; if ( ++ looks === at ) time += 8; }, configurable: true } );
+		if ( scope.report().main !== 'script' ) wrong ++;
+		scope.stop();
+		browser.close();
+
+	}
+
+	assert.equal( wrong, 0 );
+
+} );
+
+// Safari holds back timers that were started by timers, by up to 30 ms: in low power mode, and in an embedded page until somebody clicks.
+
+test( 'a browser that holds timers back is not a busy page', async () => {
+
+	for ( const [ cause, pixels ] of [ [ 'idle', 1 ], [ 'gpu', 60 ] ] ) {
+
+		start( { like: 'safari', refresh: 1000 / 30, nested: 30 } );
+		browser.cost.pixels = pixels;
+		browser.play( ( i, gl ) => { browser.busy( 2 ); triangle( gl ); } );
+		await browser.run( 500 );
+		await record( 4000 );
+		assert.equal( scope.report().main, cause );
+		assert.ok( shareOf( cause ) > 0.85 );
+		near( total( scope.frames(), 'outside' ), 0, 50, 'busy outside' );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// WebKit draws fewer pictures itself if the GPU is too slow for WebGPU, see `steps` in fake-browser.mjs. The page and the GPU have to wait then, but a
+// faster GPU would show more. The rates are those that WebKit's own test expects: Tools/TestWebKitAPI/Tests/WebCore/WebGPUFramePacer.cpp
+
+test( 'a browser that draws only at every second or third refresh, because the GPU is too slow', async () => {
+
+	for ( const [ hertz, pixels, rate, cause ] of [ [ 60, 1000 / 60, 60, null ], [ 60, 17.8, 30, 'gpu' ], [ 60, 25, 30, 'gpu' ], [ 60, 45, 20, 'gpu' ], [ 60, 83, 12, 'gpu' ], [ 120, 45, 20, 'gpu' ] ] ) {
+
+		start( { like: 'safari', refresh: 1000 / hertz, ahead: 9, steps: true } );
+		browser.play( () => browser.device.queue.submit( [ {} ] ) );
+
+		for ( const [ ms, fps, main ] of [ [ pixels, rate, cause ], [ 2, hertz, null ] ] ) { // when the GPU has less to do, the browser goes back
+
+			browser.cost.pixels = ms;
+			await browser.run( 2000 );
+			await record( 3000 );
+			const r = scope.report();
+			near( r.fps, fps, 0.5, `frames per second with ${ ms } ms on the GPU` );
+			assert.equal( r.main, main );
+
+		}
+
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'a worker whose page is hidden does not stutter', async () => {
+
+	start( { worker: true, refresh: 1000 / 60 } );
+	browser.play( ( i, gl ) => triangle( gl ) );
+	await browser.run( 2000 );
+	browser.refresh = 20000;
+	await browser.run( 20000 );
+	assert.equal( scope.report().main, null ); // also while it lasts
+	browser.refresh = 1000 / 60;
+	await browser.run( 2000 );
+	const r = scope.report();
+	assert.equal( r.main, null );
+	assert.ok( r.longestFrameMs < 20 );
+	near( r.fps, 60, 1, 'frames per second' );
+
+	// A freeze of the game itself is a stutter.
+
+	browser.play( ( i ) => { if ( i === 3 ) browser.busy( 1500 ); } );
+	await browser.run( 4000 );
+	assert.equal( scope.report().main, 'script' );
+
+} );
+
+// A game that is embedded in another page, for example of a portal, and the visitor scrolls on. Chrome stops the pictures then and lets timers run once
+// per second, Firefox shows one picture per second. In Firefox, the observer does not notice it if the two pages belong to different sites.
+
+test( 'an embedded game that nobody sees does not stutter', async () => {
+
+	for ( const [ like, refresh, tells, nested ] of [ [ 'chrome', 4000, true, 1000 ], [ 'firefox', 1000, false, 0 ], [ 'firefox', 1000, true, 0 ] ] ) {
+
+		start( { like, embedded: true, refresh: 1000 / 60, nested } );
+		browser.play( ( i, gl ) => triangle( gl ) );
+		await browser.run( 2000 );
+		if ( tells ) browser.scroll( false );
+		browser.refresh = refresh;
+		await browser.run( 4000 );
+		assert.equal( scope.report().main, null, `${ like }: ${ scope.text() }` ); // also while it lasts
+		browser.refresh = 1000 / 60;
+		await browser.run( 700 );
+		if ( tells ) browser.scroll( true );
+		await browser.run( 1500 );
+		assert.equal( scope.report().main, null, `${ like }: ${ scope.text() }` );
+		assert.ok( scope.report().longestFrameMs < 20 );
+
+		// A freeze is a stutter, also there.
+
+		browser.play( ( i ) => { if ( i === 3 ) browser.busy( 1500 ); } );
+		await browser.run( 4000 );
+		assert.equal( scope.report().main, 'script', like );
+		scope.stop();
+		assert.equal( browser.observers.size, 0 );
+		browser.close();
+
+	}
+
+} );
+
+test( 'an embedded game that was scrolled itself is still seen', async () => {
+
+	start( { embedded: true, refresh: 1000 / 60 } );
+	browser.play( ( i, gl ) => { triangle( gl ); if ( i % 40 === 20 ) browser.busy( 300 ); } );
+	browser.scroll( false, - 900 ); // the root element is above the window, the canvas below it is not
+	await browser.run( 4000 );
+	assert.equal( scope.report().main, 'script' );
+
+} );
+
+// Shaders that are built outside the frame function hold up everything the page orders later. Firefox does this also for createRenderPipelineAsync().
+
+test( 'names building also if the shaders were ordered outside the frame function', async () => {
+
+	const builds = {
+		'WebGL in a timer': [ {}, () => { const { context } = browser; context.linkProgram( context.createProgram() ); } ],
+		'WebGPU in a timer': [ {}, () => browser.device.createRenderPipeline() ],
+		'WebGPU, async, in Firefox': [ { like: 'firefox' }, () => browser.device.createRenderPipelineAsync() ]
+	};
+
+	for ( const [ name, [ options, build ] ] of Object.entries( builds ) ) for ( const wait of [ 0, 5 ] ) {
+
+		start( options );
+		browser.cost.build = 200;
+		browser.play( ( i, gl ) => { if ( name.startsWith( 'WebGPU' ) ) { browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); } else triangle( gl ); if ( i % 40 === 0 ) setTimeout( build, wait ); } );
+		await browser.run( 1000 );
+		await record( 6000 );
+		assert.equal( scope.report().main, 'building', name );
+		assert.ok( shareOf( 'building' ) > 0.85, `${ name }: ${ shareOf( 'building' ) }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+	// Chrome builds them beside everything else. They are not to blame for a slow GPU then.
+
+	for ( const pixels of [ 2, 45 ] ) {
+
+		start( { ahead: 3 } );
+		Object.assign( browser.cost, { build: 200, pixels } );
+		browser.play( ( i ) => { browser.device.createCommandEncoder(); browser.device.queue.submit( [ { ms: i % 3 === 0 ? pixels : 0.9 * pixels } ] ); if ( i % 5 === 0 ) browser.device.createRenderPipelineAsync(); } );
+		await browser.run( 1000 );
+		await record( 6000 );
+		assert.equal( scope.report().main, pixels === 2 ? null : 'gpu' );
+		assert.equal( shareOf( 'building' ), 0 );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// Measured in Chrome: 16 pipelines at once, and no new picture for 1.4 seconds. The page had nothing to do, and the GPU had finished everything.
+
+test( 'a shader that is used while the browser still builds it is one cause, not two', async () => {
+
+	// Half of the time the page waits for the next picture, then it waits inside useProgram(). Without the shader, both are gone.
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const pixels of [ 2, 20 ] ) {
+
+		const usual = Math.max( 6, pixels ), time = async ( shader ) => {
+
+			start( { like, refresh: 6 } );
+			Object.assign( browser.cost, { pixels, build: 290 } );
+			let last = 0;
+			browser.play( ( i, gl ) => {
+
+				triangle( gl );
+				if ( shader === false || browser.time - last < 600 ) return;
+				last = browser.time;
+				const p = gl.createProgram();
+				gl.linkProgram( p );
+				setTimeout( () => gl.useProgram( p ), 150 );
+
+			} );
+			await browser.run( 6000 );
+			return scope.report();
+
+		};
+
+		const r = await time( true ), gain = 1 - usual / ( r.slowMs / r.slowFrames ), name = `${ like }, GPU ${ pixels } ms`;
+		assert.equal( r.main, 'shader', name );
+		near( shareOf( 'shader' ), gain, 0.07, name );
+		near( shareOf( 'building' ), 0, 0.03, name );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'names building if the browser is too busy with new shaders to show a picture', async () => {
+
+	start();
+	let burst = 0;
+	browser.device.constructor.prototype.createRenderPipelineAsync = () => { burst = browser.time + 1400; return new Promise( ( resolve ) => setTimeout( resolve, 1500 ) ); };
+	browser.play( ( i ) => { browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); if ( i % 300 === 100 ) for ( let k = 0; k < 16; k ++ ) browser.device.createRenderPipelineAsync(); browser.refresh = burst > browser.time ? 1400 : 10; } );
+	scope.stop();
+	scope = diagnose();
+	await browser.run( 500 );
+	await record( 8000 );
+	assert.equal( scope.report().main, 'building' );
+	assert.ok( shareOf( 'building' ) > 0.95 );
+
+} );
+
+test( 'WebGL 1: a long pause after new shaders is building', async () => {
+
+	start( { webgl1: true } );
+	Object.assign( browser.cost, { build: 120, pixels: 2 } );
+	browser.play( ( i, gl ) => { triangle( gl ); if ( i % 40 === 20 ) gl.linkProgram( gl.createProgram() ); } );
+	await browser.run( 1000 );
+	await record( 6000 );
+	assert.equal( scope.report().main, 'building' );
+	assert.ok( shareOf( 'building' ) > 0.8 );
+	scope.stop();
+	browser.close();
+
+	// But not if the GPU is always busy, and the shaders are cheap
+
+	start( { webgl1: true } );
+	Object.assign( browser.cost, { build: 1, pixels: 45 } );
+	browser.play( ( i, gl ) => { triangle( gl ); if ( i % 5 === 0 ) gl.linkProgram( gl.createProgram() ); } );
+	await browser.run( 1000 );
+	await record( 4000 );
+	assert.equal( scope.report().main, 'idle' );
+	near( shareOf( 'building' ), 0, 0.02, 'building' );
+
+} );
+
+test( 'Firefox copies large data a second time in its graphics process', async () => {
+
+	const data = new Uint8Array( 192 << 20 );
+
+	const play = async ( size ) => {
+
+		start( { like: 'firefox', refresh: 6, ahead: 2 } );
+		Object.assign( browser.cost, { pixels: 20, mib: 0.42, again: 1.1, mibGpu: 0.12 } );
+		browser.play( ( i, gl ) => { triangle( gl ); if ( size > 0 && i % 20 === 0 ) gl.bufferSubData( 0, 0, data, 0, size << 20 ); } );
+		await browser.run( 1000 );
+		await record( 6000 );
+		const slow = scope.frames().filter( ( f ) => f.ms > 35 ), list = size > 0 ? slow : scope.frames(), result = { cause: scope.report().causes[ 0 ]?.cause, share: shareOf( 'upload' ), ms: list.reduce( ( sum, f ) => sum + f.ms, 0 ) / list.length };
+		scope.stop();
+		browser.close();
+		return result;
+
+	};
+
+	const { cause, share, ms } = await play( 192 ), usual = ( await play( 0 ) ).ms;
+	assert.equal( cause, 'upload' );
+	near( share, 1 - usual / ms, 0.15, 'share' );
 
 } );

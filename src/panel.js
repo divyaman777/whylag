@@ -6,6 +6,7 @@
  */
 
 import { diagnose } from './diagnose.js';
+import { describe } from './explain.js';
 
 export function showPanel( { seconds = 20, ...options } = {} ) {
 
@@ -31,8 +32,8 @@ export function showPanel( { seconds = 20, ...options } = {} ) {
 	const refresh = () => {
 
 		if ( testing ) return;
-		output.textContent = scope.text( seconds ) + message;
 		const r = scope.report( seconds );
+		output.textContent = describe( r ) + message;
 		test.hidden = [ ...r.causes, ...r.otherCauses ].some( ( c ) => ( c.cause === 'gpu' || c.cause === 'read' || c.cause === 'idle' ) && c.share >= 0.2 ) === false;
 
 	};
@@ -68,18 +69,25 @@ export function showPanel( { seconds = 20, ...options } = {} ) {
 	for ( const type of [ 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'wheel', 'touchstart', 'touchend', 'keydown', 'keyup' ] ) box.addEventListener( type, ( event ) => event.stopPropagation() );
 
 	refresh();
-	( document.body || document.documentElement ).append( box );
+	document.body.append( box );
 
-	// As a popover the panel can be seen above a game that fills the whole screen. It has to be shown again after every change.
+	// As a popover the panel can be seen above a game that fills the whole screen. It has to be shown again after every change. Chrome takes
+	// clicks only inside the full-screen element, so the panel moves into it. If that is the canvas itself, the panel can only be read.
 
-	if ( typeof box.showPopover === 'function' ) {
+	const show = () => {
 
-		box.popover = 'manual';
-		const show = () => { if ( box.isConnected ) { if ( box.matches( ':popover-open' ) ) box.hidePopover(); box.showPopover(); } };
-		show();
-		document.addEventListener( 'fullscreenchange', show, { signal } );
+		const full = document.fullscreenElement, place = full && /^(canvas|video|iframe|img)$/i.test( full.tagName ) === false ? full : document.body;
+		if ( box.isConnected === false ) return;
+		if ( box.parentNode !== place ) place.append( box );
+		if ( box.popover !== 'manual' ) return;
+		if ( box.matches( ':popover-open' ) ) box.hidePopover();
+		box.showPopover();
 
-	}
+	};
+
+	if ( typeof box.showPopover === 'function' ) box.popover = 'manual';
+	show();
+	document.addEventListener( 'fullscreenchange', show, { signal } );
 
 	return { scope, close };
 

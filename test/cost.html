@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: what the recorder costs</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// Plays two scenes, by turns without and with the recorder, and compares how long the page works on a frame: 5000 objects with about ten calls each, as
+// an engine makes them, and 60,000 draw calls with nothing in between, which is the worst case. ?api=webgpu uses WebGPU, ?gpu=low-power chooses the
+// graphics chip, ?objects= and ?draws= change the numbers. The window has to be visible.
+
+import { diagnose } from '../src/diagnose.js';
+import { createProgram, finish, measureScreen, middle, query, skip, wait } from './lib.js';
+
+const canvas = document.getElementById( 'canvas' ), webgpu = query.get( 'api' ) === 'webgpu', objects = Number( query.get( 'objects' ) || 5000 ), draws = Number( query.get( 'draws' ) || 60000 ), pairs = 8;
+const matrix = new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
+let like, many; // the two scenes
+
+if ( webgpu ) {
+
+	const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+	if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+	const device = await adapter.requestDevice(), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat();
+	device.lost.then( ( info ) => finish( { error: `The browser lost the graphics device: ${ info.message || info.reason }` } ) );
+	context.configure( { device, format } );
+	const module = device.createShaderModule( { code: `
+		@group( 0 ) @binding( 0 ) var<uniform> place: vec4f;
+		@vertex fn vertex( @builtin( vertex_index ) i: u32 ) -> @builtin( position ) vec4f { return vec4f( vec2f( f32( i & 1 ), f32( i >> 1 ) ) * 0.004 + place.xy, 0.0, 1.0 ); }
+		@fragment fn fragment() -> @location( 0 ) vec4f { return vec4f( 1.0 ); }` } );
+	const entry = device.createBindGroupLayout( { entries: [ { binding: 0, visibility: 3, buffer: { hasDynamicOffset: true } } ] } ), layout = device.createPipelineLayout( { bindGroupLayouts: [ entry ] } );
+	const pipelines = [ 0, 1 ].map( () => device.createRenderPipeline( { layout, vertex: { module }, fragment: { module, targets: [ { format } ] } } ) );
+	const places = new Float32Array( 64 * objects ), buffer = device.createBuffer( { size: places.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } ), group = device.createBindGroup( { layout: entry, entries: [ { binding: 0, resource: { buffer, size: 16 } } ] } );
+
+	const frame = ( commands ) => {
+
+		const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+		commands( pass );
+		pass.end();
+		device.queue.submit( [ encoder.finish() ] );
+
+	};
+
+	like = () => {
+
+		for ( let i = 0; i < objects; i ++ ) { places[ 64 * i ] = ( i % 200 ) / 100 - 1; places[ 64 * i + 1 ] = ( i / 200 | 0 ) / 100 - 1; }
+		device.queue.writeBuffer( buffer, 0, places );
+		frame( ( pass ) => { for ( let i = 0; i < objects; i ++ ) { pass.setPipeline( pipelines[ i & 1 ] ); pass.setBindGroup( 0, group, [ 256 * i ] ); pass.draw( 3 ); } } );
+
+	};
+
+	many = () => frame( ( pass ) => { pass.setPipeline( pipelines[ 0 ] ); pass.setBindGroup( 0, group, [ 0 ] ); for ( let i = 0; i < draws; i ++ ) pass.draw( 3 ); } );
+
+} else {
+
+	const gl = canvas.getContext( 'webgl2', { antialias: false } );
+	const program = createProgram( gl, 'uniform mat4 a, b, c; void main() { gl_Position = a * b * c * vec4( vec2( gl_VertexID & 1, gl_VertexID >> 1 ) * 0.004, 0.0, 1.0 ); }', 'uniform vec4 tint; void main() { color = tint; }' );
+	const [ a, b, c, tint ] = [ 'a', 'b', 'c', 'tint' ].map( ( name ) => gl.getUniformLocation( program, name ) );
+	const vaos = [ gl.createVertexArray(), gl.createVertexArray() ], textures = [ gl.createTexture(), gl.createTexture() ];
+	for ( const texture of textures ) { gl.bindTexture( gl.TEXTURE_2D, texture ); gl.texStorage2D( gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4 ); }
+
+	like = () => {
+
+		gl.clear( gl.COLOR_BUFFER_BIT );
+		gl.useProgram( program );
+
+		for ( let i = 0; i < objects; i ++ ) {
+
+			matrix[ 12 ] = ( i % 200 ) / 100 - 1;
+			matrix[ 13 ] = ( i / 200 | 0 ) / 100 - 1;
+			gl.uniformMatrix4fv( a, false, matrix );
+			gl.uniformMatrix4fv( b, false, matrix );
+			gl.uniformMatrix4fv( c, false, matrix );
+			gl.uniform4f( tint, 0.5, matrix[ 12 ], matrix[ 13 ], 1 );
+			gl.bindVertexArray( vaos[ i & 1 ] );
+			gl.bindTexture( gl.TEXTURE_2D, textures[ i & 1 ] );
+			gl.drawArrays( gl.TRIANGLES, 0, 3 );
+
+		}
+
+	};
+
+	many = () => { gl.clear( gl.COLOR_BUFFER_BIT ); gl.useProgram( program ); for ( let i = 0; i < draws; i ++ ) gl.drawArrays( gl.TRIANGLES, 0, 3 ); };
+
+}
+
+// The browser's own functions, so that both rounds are measured in the same way. The time is from the start of the frame function to its end. If the
+// browser stops the page meanwhile, because the graphics side is not ready, a frame takes much longer than the others, so the shorter half counts.
+
+const raf = requestAnimationFrame.bind( window );
+
+const round = ( draw, ms ) => new Promise( ( resolve ) => {
+
+	const start = performance.now(), work = [];
+
+	const loop = () => {
+
+		const t = performance.now();
+		draw();
+		work.push( performance.now() - t );
+		if ( performance.now() - start < ms || work.length < 6 ) { requestAnimationFrame( loop ); return; }
+		const half = work.sort( ( a, b ) => a - b ).slice( 0, Math.ceil( work.length / 2 ) );
+		resolve( { work: half.reduce( ( sum, x ) => sum + x, 0 ) / half.length, frameMs: ( performance.now() - start ) / work.length } );
+
+	};
+
+	raf( () => requestAnimationFrame( loop ) );
+
+} );
+
+const out = [];
+await measureScreen( () => like() );
+
+for ( const [ name, draw, count, limit ] of [ [ `${ objects } objects, as an engine draws them`, like, objects, 0.3 ], [ `${ draws } draw calls and nothing else`, many, draws, 0.15 ] ] ) {
+
+	await round( draw, 1500 ); // the browser has to compile its own JavaScript first
+	const rounds = [];
+
+	for ( let i = 0; i < 2 * pairs; i ++ ) { // without, with, with, without, ... Each round is compared with its neighbour
+
+		const isOn = i % 4 === 1 || i % 4 === 2, scope = isOn ? diagnose() : null;
+		await round( draw, 300 );
+		rounds.push( { isOn, ...await round( draw, 700 ) } );
+		scope?.stop();
+		await wait( 50 );
+
+	}
+
+	const withIt = rounds.filter( ( r ) => r.isOn ), without = rounds.filter( ( r ) => r.isOn === false ), get = ( list, key ) => + middle( list.map( ( r ) => r[ key ] ) ).toFixed( 2 );
+	const extra = middle( without.map( ( r, i ) => withIt[ i ].work - r.work ) ), microseconds = 1000 * extra / count; // per object or draw call
+	out.push( { name, ok: microseconds < limit, top: `${ extra.toFixed( 2 ) } ms per frame, ${ microseconds.toFixed( 3 ) } µs each`, share: 0, workMs: { without: get( without, 'work' ), with: get( withIt, 'work' ) }, frameMs: { without: get( without, 'frameMs' ), with: get( withIt, 'frameMs' ) }, extra: without.map( ( r, i ) => + ( withIt[ i ].work - r.work ).toFixed( 2 ) ) } );
+
+}
+
+await finish( { api: webgpu ? 'webgpu' : 'webgl2', out } );
+</script>

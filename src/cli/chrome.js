@@ -5,10 +5,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { didNotOpen, isThisComputer } from './address.js';
-import { launch } from './launch.js';
+import { launch, noPage } from './launch.js';
 import { Problem } from './options.js';
 import { fromChrome, OURS } from './profile.js';
-import { RECORDER } from './recorder.js';
+import { RECORDER, STARTED } from './recorder.js';
 import { talk } from './talk.js';
 
 // The browser is controlled through a pipe, so no port is opened. The other switches only keep it from doing things that nobody asked for:
@@ -20,9 +20,9 @@ const SWITCHES = [ '--remote-debugging-pipe', '--no-first-run', '--no-default-br
 	'--disable-features=MacAppCodeSignClone,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion' ]; // a copy of Chrome in the temporary folder; Edge's questions
 
 // Without a window there is often no graphics chip either. Chrome then draws with the processor if a switch allows it. Its documentation
-// (docs/gpu/swiftshader.md) recommends this for tests, but not for pages that nobody trusts. On Linux it never uses the chip without a window.
-// There the whole page is drawn with the processor: if only the game is, Chrome copies every picture back on the thread of the page, and a game
-// that is too much for the GPU looks as if its timers were slow (measured: 900 of 1000 ms). The two switches for Vulkan are for WebGPU. Without
+// (docs/gpu/swiftshader.md) recommends this for tests, but not for pages that nobody trusts. On Linux it does not use the chip by itself without a
+// window. There the whole page is drawn with the processor: if only the game is, Chrome copies every picture back on the thread of the page, and a
+// game that is too much for the GPU looks as if its timers were slow (measured: 900 of 1000 ms). The two switches for Vulkan are for WebGPU. Without
 // them a game loses its graphics device after the first picture (measured: 2 of 140 frames were drawn).
 
 const SOFTWARE = [ '--use-angle=swiftshader', '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader' ];
@@ -43,11 +43,14 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 		pipes: [ 'pipe', 'pipe' ],
 		args: ( profile ) => [ `--user-data-dir=${ profile }`, ...SWITCHES, ...( headless ? HEADLESS : [ '--start-maximized' ] ), ...( sandbox ? [] : [ '--no-sandbox' ] ),
 			...( littleSharedMemory() ? [ '--disable-dev-shm-usage' ] : [] ), ...flags, 'about:blank' ],
-		env: ( profile ) => ( { BREAKPAD_DUMP_LOCATION: path.join( profile, 'crashes' ) } ) // else Chrome writes into the crash folder of the user's own Chrome
+		env: ( profile ) => ( {
+			BREAKPAD_DUMP_LOCATION: path.join( profile, 'crashes' ), // else Chrome writes into the crash folder of the user's own Chrome
+			...( process.platform !== 'win32' && profile.length > 80 ? { TMPDIR: '/tmp' } : {} ) // it puts a socket there, and their names have a limit: 108 letters on Linux, 104 on macOS
+		} )
 	} );
 
-	const targets = new Map(); // session -> page, frame or worker
-	let isOver, isReady, page = null, rest = '';
+	const targets = new Map(); // session -> page, frame or worker. `records`: the recorder is in it
+	let isOver, isReady, page = null, refused = null, rest = '';
 	const over = new Promise( ( resolve ) => { isOver = resolve; } ), ready = new Promise( ( resolve ) => { isReady = resolve; } );
 	const { ask: send, hear, end } = talk( ( text ) => child.stdio[ 3 ].write( text + '\0' ), ( event ) => events[ event.method ]?.( event.params, event.sessionId ) );
 
@@ -60,13 +63,14 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 	const follow = ( ...types ) => ( { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: types.map( ( type ) => ( { type } ) ) } );
 
+	const profile = ( sessionId ) => [ [ 'Profiler.enable' ], [ 'Profiler.setSamplingInterval', { interval: 1000 * each } ], [ 'Profiler.start' ] ].map( ( [ method, params ] ) => send( method, params, { sessionId } ) );
+
 	const prepare = async ( sessionId, type ) => {
 
-		const tell = ( method, params ) => send( method, params, { sessionId } );
-		const steps = [ tell( 'Profiler.enable' ), tell( 'Profiler.setSamplingInterval', { interval: 1000 * each } ), tell( 'Profiler.start' ) ];
+		const tell = ( method, params ) => send( method, params, { sessionId } ), steps = [];
 
-		if ( type === 'worker' ) steps.push( tell( 'Runtime.evaluate', { expression: RECORDER } ) ); // workers inside it do not matter, they have no requestAnimationFrame
-		if ( type === 'page' || type === 'iframe' ) steps.push( tell( 'Page.enable' ), tell( 'Inspector.enable' ), tell( 'Page.addScriptToEvaluateOnNewDocument', { source: RECORDER } ), tell( 'Target.setAutoAttach', follow( 'iframe', 'worker' ) ) );
+		if ( type === 'worker' ) steps.push( tell( 'Runtime.addBinding', { name: STARTED } ), tell( 'Runtime.evaluate', { expression: RECORDER } ) ); // workers inside it do not matter, they have no requestAnimationFrame
+		else steps.push( ...profile( sessionId ), tell( 'Page.enable' ), tell( 'Inspector.enable' ), tell( 'Page.addScriptToEvaluateOnNewDocument', { source: RECORDER } ), tell( 'Target.setAutoAttach', follow( 'iframe', 'worker' ) ) );
 
 		steps.push( tell( 'Runtime.runIfWaitingForDebugger' ) );
 		await Promise.allSettled( steps ); // a page can be gone again already
@@ -79,7 +83,7 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 		'Target.attachedToTarget': async ( { sessionId, targetInfo: { type } } ) => {
 
-			targets.set( sessionId, { type, crashed: false, dialog: false, contexts: [] } );
+			targets.set( sessionId, { type, records: type !== 'worker', crashed: false, dialog: false, contexts: [] } );
 			await prepare( sessionId, type );
 			if ( type === 'page' && page === null ) { page = sessionId; isReady(); }
 
@@ -87,6 +91,21 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 		'Target.detachedFromTarget': ( { sessionId } ) => { targets.delete( sessionId ); if ( page !== null && left() === false ) isOver( 'The window was closed' ); },
 		'Inspector.targetCrashed': ( params, session ) => { targets.get( session ).crashed = true; if ( left() === false ) isOver( 'The page crashed' ); },
+
+		// Most workers do not draw. The threads of Unity and Godot wait in a loop and never answer, and the game stands still if one of them ends. So
+		// a worker is left alone until it asks for a canvas.
+
+		'Runtime.bindingCalled': ( params, session ) => { targets.get( session ).records = true; Promise.allSettled( profile( session ) ); },
+
+		// A server on this computer may have a certificate that nobody has signed, because nobody else can answer there. All others may not: somebody in
+		// the same Wi-Fi could replace what the game loads from them.
+
+		'Security.certificateError': ( { eventId, errorType, requestURL } ) => {
+
+			if ( isThisComputer( requestURL ) === false ) refused = errorType;
+			send( 'Security.handleCertificateError', { eventId, action: isThisComputer( requestURL ) ? 'continue' : 'cancel' } ).catch( () => {} );
+
+		},
 
 		// Without a window, nobody is there to answer a question of the page
 
@@ -129,14 +148,14 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 		const answers = await Promise.all( [ ...targets ].map( async ( [ sessionId, target ] ) => {
 
-			if ( target.crashed || ( target.dialog && force === false ) ) return [];
+			if ( target.records === false || target.crashed || ( target.dialog && force === false ) ) return [];
 			if ( target.dialog ) await answerDialog( sessionId );
 
 			try { return await evaluate( sessionId, target, expression, limit ); } catch { /* gone, or stuck */ }
 
 			if ( force === false || targets.has( sessionId ) === false ) return [];
-			await send( 'Runtime.terminateExecution', {}, { sessionId } ).catch( () => {} );
-			return evaluate( sessionId, target, expression, limit ).catch( ( problem ) => { if ( problem.late ) silent?.(); return []; } );
+			await send( 'Runtime.terminateExecution', {}, { sessionId, limit: 3 } ).catch( () => {} );
+			return evaluate( sessionId, target, expression, 3 ).catch( ( problem ) => { if ( problem.late ) silent?.(); return []; } );
 
 		} ) );
 
@@ -145,21 +164,14 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 	};
 
 	/** Which functions were running: one record for every page, frame and worker, see profile.js. */
-	const profiles = async () => ( await Promise.all( [ ...targets.keys() ].map( ( sessionId ) => send( 'Profiler.stop', {}, { sessionId } ).then( ( { profile } ) => [ fromChrome( profile ) ], () => [] ) ) ) ).flat();
+	const profiles = async () => ( await Promise.all( [ ...targets ].filter( ( [ , target ] ) => target.records ).map( ( [ sessionId ] ) => send( 'Profiler.stop', {}, { sessionId } ).then( ( { profile } ) => [ fromChrome( profile ) ], () => [] ) ) ) ).flat();
 
 	const go = async ( address ) => {
 
-		const open = async () => ( await send( 'Page.navigate', { url: address }, { sessionId: page, limit: 60 } ) ).errorText;
-		let problem = await open();
-
-		if ( /ERR_CERT/.test( problem ) && isThisComputer( address ) ) {
-
-			await send( 'Security.setIgnoreCertificateErrors', { ignore: true }, { sessionId: page } );
-			problem = await open();
-
-		}
-
-		if ( problem ) throw didNotOpen( address, problem );
+		refused = null;
+		const { errorText } = await send( 'Page.navigate', { url: address }, { sessionId: page, limit: 60 } );
+		if ( errorText ) throw didNotOpen( address, refused ?? errorText ); // for Chrome, a refusal is only an interruption
+		await send( 'Page.bringToFront', {}, { sessionId: page } ).catch( () => {} ); // else the keyboard stays in the address bar
 
 	};
 
@@ -175,8 +187,10 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 		const { product } = await send( 'Browser.getVersion', {}, { limit: 60 } );
 		running();
+		await Promise.allSettled( [ send( 'Security.enable' ), send( 'Security.setOverrideCertificateErrors', { override: true } ) ] );
+		await send( 'Browser.setDownloadBehavior', { behavior: 'deny' } ).catch( () => {} ); // else a file that the page sends would stay in the user's downloads
 		await send( 'Target.setAutoAttach', follow( 'page' ) );
-		await Promise.race( [ ready, over.then( () => { throw new Problem( 'The browser was closed' ); } ) ] );
+		await Promise.race( [ ready, over.then( () => { throw new Problem( 'The browser was closed' ); } ), new Promise( ( resolve, reject ) => setTimeout( () => reject( new Problem( noPage( browser.name ) ) ), 20000 ).unref() ) ] );
 		return { version: product, go, ask, profiles, over, close };
 
 	} catch ( error ) { clean(); throw error; }

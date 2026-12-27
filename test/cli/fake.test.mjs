@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { refuseUpdate } from '../../src/cli/firefox.js';
+import { HINTS } from '../../src/explain.js';
 
 const here = import.meta.dirname, windows = process.platform === 'win32', skip = windows && 'on Windows a script cannot stand in for a program';
 
@@ -15,10 +16,10 @@ const made = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ), chrome = path.jo
 if ( windows === false ) fs.symlinkSync( path.join( here, 'fake-browser.mjs' ), chrome );
 test.after( () => fs.rmSync( made, { recursive: true } ) );
 
-const run = ( mode, { program = chrome, args = [ '--seconds', '3' ], env = {} } = {} ) => {
+const run = ( mode, { program = chrome, out = 'pipe', args = [ '--seconds', '3' ], env = {} } = {} ) => {
 
 	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ); // everything of this run lands here
-	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/stutterscope.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
+	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/stutterscope.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', stdio: [ 'ignore', out, 'pipe' ], env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
 	assert.deepEqual( fs.readdirSync( folder ), [], 'a folder was left' );
 	fs.rmdirSync( folder );
 	return { status, stdout, stderr, last: stderr.trim().split( '\n' ).pop() };
@@ -31,7 +32,7 @@ test( 'a browser that does everything right', { skip }, () => {
 
 		const x = run( mode, { args: [ '--seconds', '1' ] } );
 		assert.equal( x.status, 0, x.last );
-		assert.match( x.stdout, /the answer ☃/ );
+		assert.match( x.stdout, /\nGraphics: "the chip ☃"\n.* frames per second over / );
 		assert.equal( JSON.parse( run( mode, { args: [ '--seconds', '1', '--json' ] } ).stdout )[ 0 ].browser, 'Fäke/1 – ☃' );
 
 	}
@@ -41,31 +42,69 @@ test( 'a browser that does everything right', { skip }, () => {
 test( 'a page that crashes and a window that closes still give the answer up to then', { skip }, () => {
 
 	const crash = run( 'crash' ), closed = run( 'closed' );
-	assert.match( crash.stdout, /The page crashed after [12] seconds?\.[^]*the answer/ );
-	assert.match( closed.stdout, /The window was closed after [12] seconds?\.[^]*the answer/ );
+	assert.match( crash.stdout, /The page crashed after [12] seconds?\.[^]*frames per second/ );
+	assert.match( closed.stdout, /The window was closed after [12] seconds?\.[^]*frames per second/ );
 	assert.deepEqual( [ crash.status, closed.status ], [ 0, 0 ] );
+
+} );
+
+test( 'an end before --skip is over', { skip }, () => {
+
+	const x = run( 'crash', { args: [ '--skip', '5', '--seconds', '1' ] } );
+	assert.match( x.last, /^The page crashed after [12] seconds?\. The first 5 seconds are left out \(--skip\), so there is no answer\.$/ );
+	assert.equal( x.stdout, '' );
+	assert.equal( x.status, 1 );
+
+} );
+
+test( 'an answer that cannot be written is no answer', { skip: skip || ( fs.existsSync( '/dev/full' ) === false && 'no disk that is always full here' ) }, () => {
+
+	const full = fs.openSync( '/dev/full', 'w' );
+
+	try {
+
+		for ( const json of [ [], [ '--json' ] ] ) {
+
+			const x = run( '', { out: full, args: [ '--seconds', '1', ...json ] } );
+			assert.match( x.last, /^The answer could not be written: .*ENOSPC/ );
+			assert.equal( x.status, 1 );
+
+		}
+
+	} finally { fs.closeSync( full ); }
 
 } );
 
 test( 'the GPU is tested where that helps', { skip }, () => {
 
-	const test = { text: 'GPU test: 5 ms.', main: null, unclear: true }, args = [ '--seconds', '1' ];
-	const play = ( report, more, json = [] ) => run( JSON.stringify( { report, test, ...more } ), { args: [ ...args, ...json ] } );
+	// The recorder in the page says these numbers. The words are always made by the command.
 
-	for ( const x of [ play( { main: 'gpu' } ), play( { main: 'script', drawCalls: 3000 } ), play( { main: 'idle' }, { text: 'the answer: testGpu() finds out.' } ) ] ) {
+	const measured = { frameMs: 40, withoutPixelsMs: 10, oneTriangleMs: 9, gpuMs: null, withoutGpuMs: null, draws: 5, vertices: 100, bytes: 0, limited: true }, args = [ '--seconds', '1' ];
+	const cause = ( name, more ) => ( { cause: name, share: 1, ms: 600, frames: 10, calls: {}, hint: '', next: null, ...more } ), idle = { main: 'idle', slowFrames: 10, slowMs: 600 };
+	const play = ( report, more, json = [] ) => run( JSON.stringify( { report, test: { measured, text: 'invented' }, ...more } ), { args: [ ...args, ...json ] } );
+
+	for ( const x of [ play( { main: 'gpu' } ), play( { main: 'script', drawCalls: 3000 } ), play( { ...idle, causes: [ cause( 'idle' ) ] } ), play( { ...idle, causes: [ cause( 'shader', { hint: HINTS.shader() } ) ] } ) ] ) {
 
 		assert.match( x.stderr, /Testing the GPU/ );
-		assert.match( x.stdout, /the answer[^]*\nGPU test: 5 ms\.\n/ );
+		assert.match( x.stdout, /frames per second[^]*\nGPU test: a picture takes 40 ms, .*The pixels cost the most/ );
+		assert.doesNotMatch( x.stdout, /invented/ );
 		assert.equal( x.status, 0 );
 
 	}
 
 	assert.doesNotMatch( play( { main: 'script', drawCalls: 2999 } ).stderr, /Testing/ );
-	assert.deepEqual( JSON.parse( play( { main: 'gpu' }, {}, [ '--json' ] ).stdout )[ 0 ].gpuTest, test );
+	const { gpuTest } = JSON.parse( play( { main: 'gpu' }, {}, [ '--json' ] ).stdout )[ 0 ];
+	assert.deepEqual( [ gpuTest.main, gpuTest.frameMs, gpuTest.measured.draws ], [ 'pixels', 40, 5 ] );
 
-	const failed = play( { main: 'gpu' }, { test: { problem: 'not today.' } } );
-	assert.match( failed.stdout, /The GPU test did not work: not today\.\n[^]*the answer/ );
-	assert.equal( failed.status, 0 );
+	for ( const [ test, words ] of [ [ { problem: 'stutterscope: hardly anything was drawn during the GPU test. The game has to run and be visible.' }, 'hardly anything was drawn during the GPU test. The game has to run and be visible.' ],
+		[ { problem: 'Update now' }, '"Update now"' ], [ { text: 'invented' }, 'Something in this page has changed the recorder, or functions of the browser that the recorder needs.' ] ] ) {
+
+		const failed = play( { main: 'gpu' }, { test } );
+		assert.ok( failed.stdout.startsWith( `The GPU test did not work: ${ words }\n` ), failed.stdout );
+		assert.match( failed.stdout, /frames per second/ );
+		assert.equal( failed.status, 0 );
+
+	}
 
 } );
 
@@ -74,10 +113,10 @@ test( 'the recorder in the page has made a mistake', { skip }, () => {
 	const error = 'TypeError: x is not a function\n    at next (stutterscope:5:3)', args = [ '--seconds', '1' ], asks = /mistake.* Please report it: https:\/\/github\.com\//;
 	const later = run( JSON.stringify( { report: { main: 'gpu', error } } ), { args } ), json = run( JSON.stringify( { report: { error } } ), { args: [ ...args, '--json' ] } ), atOnce = run( JSON.stringify( { report: { drawnFrames: 0, error } } ), { args } );
 
-	assert.match( later.stdout, /the answer/, 'the numbers up to then are right' );
+	assert.match( later.stdout, /frames per second/, 'the numbers up to then are right' );
 	assert.doesNotMatch( later.stderr, /Testing/, 'a recorder that has stopped cannot test' );
-	assert.equal( JSON.parse( json.stdout )[ 0 ].error, error );
-	assert.match( atOnce.last, /TypeError: x is not a function\. Please/ );
+	assert.equal( JSON.parse( json.stdout )[ 0 ].error, 'TypeError: x is not a function at next (stutterscope:5:3)' );
+	assert.match( atOnce.last, /"TypeError: x is not a function at next \(stutterscope:5:3\)"\. Please/ );
 	for ( const x of [ later, json, atOnce ] ) { assert.equal( x.status, 1 ); assert.match( x.last, asks ); }
 
 } );
@@ -88,6 +127,7 @@ test( 'a browser that makes mistakes', { skip }, () => {
 	fails( run( 'garbage' ), /sent something that cannot be understood/ );
 	fails( run( 'refuses' ), /Not today/ );
 	fails( run( 'half' ), /closed/ );
+	fails( run( 'no page' ), /shows no page to this tool.*chrome:\/\/policy/ ); // a rule of a company
 
 } );
 
@@ -110,7 +150,7 @@ test( 'Firefox gets the settings that protect the Firefox of the user', { skip }
 		assert.equal( 'SNAP_NAME' in seen.env || 'SNAP_INSTANCE_NAME' in seen.env, false );
 		for ( const x of [ '--remote-debugging-port=0', '--no-remote', '--new-instance', '--headless' ] ) assert.ok( seen.args.includes( x ), x );
 		assert.doesNotMatch( seen.settings, /app\.update\.auto/, 'on Windows, Firefox would copy it into the installation of the user' );
-		for ( const x of [ '"app.update.disabledForTesting", true', '"browser.shell.checkDefaultBrowser", false', '"security.fileuri.strict_origin_policy", true' ] ) assert.ok( seen.settings.includes( x ), x );
+		for ( const x of [ '"app.update.disabledForTesting", true', '"browser.shell.checkDefaultBrowser", false', '"security.fileuri.strict_origin_policy", true', '"browser.safebrowsing.phishing.enabled", true', '"dom.disable_open_during_load", true' ] ) assert.ok( seen.settings.includes( x ), x );
 
 	} finally { fs.rmSync( folder, { recursive: true } ); }
 

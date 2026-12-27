@@ -101,10 +101,12 @@ test( 'why a page did not open, in the words of both browsers', () => {
 	for ( const x of [ 'net::ERR_UNSAFE_PORT', 'Error: deniedPortAccess', 'NS_ERROR_PORT_ACCESS_NOT_ALLOWED' ] ) says( x, /do not open this port/ );
 	for ( const x of [ 'net::ERR_TOO_MANY_REDIRECTS', 'Error: NS_ERROR_REDIRECT_LOOP' ] ) says( x, /without an end/, true );
 	for ( const x of [ 'net::ERR_FILE_NOT_FOUND', 'Error: NS_ERROR_FILE_NOT_FOUND' ] ) says( x, /no such file.*snap store/ );
-	says( 'The browser did not answer within 60 seconds (Page.navigate).', /did not answer in time/ );
+	says( 'net::ERR_INVALID_AUTH_CREDENTIALS', /asks for a name and a password.*https:\/\/name:password@/, true );
+	says( 'The browser did not answer within 60 seconds (browsingContext.navigate).', /did not answer in time, or it asks for a name and a password/ );
 	says( 404, /answered 404 \(not found\)/, true );
 	says( 500, /answered 500\./, true );
 	says( 'net::ERR_SOMETHING_NEW', /net::ERR_SOMETHING_NEW\./ );
+	assert.match( didNotOpen( 'https://ann:secret@a.com/game', 404 ).message, /^https:\/\/a\.com\/game did not open/, 'passwords stay out of the output' );
 
 } );
 

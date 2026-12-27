@@ -8,7 +8,7 @@ import { nonBlockingLinks } from '../../src/three-warmup.js';
 const COMPLETION_STATUS_KHR = 0x91B1;
 
 /**
- * A context that needs `ms` for every program.
+ * A context that needs `ms` for every program, or `ms( name )`.
  *
  * extension: it can tell when a program is ready. sideBySide: the driver builds many programs at the same time.
  */
@@ -30,7 +30,8 @@ function invent( { extension, sideBySide = false, ms } ) {
 
 		linkProgram( p ) {
 
-			p.readyAt = sideBySide ? state.clock + ms : Math.max( free, state.clock ) + ms;
+			const time = typeof ms === 'function' ? ms( p.name ) : ms;
+			p.readyAt = sideBySide ? state.clock + time : Math.max( free, state.clock ) + time;
 			free = Math.max( free, p.readyAt );
 			state.order.push( p.name );
 			state.longestGroup = Math.max( state.longestGroup, free - state.clock );
@@ -118,6 +119,39 @@ for ( const extension of [ true, false ] ) {
 	} );
 
 }
+
+test( 'one quick program does not make the next group a big one', () => {
+
+	for ( const extension of [ true, false ] ) {
+
+		const { longestGroup } = build( { extension, ms: ( name ) => name % 5 === 4 ? 2 : 90 }, 40 );
+		assert( longestGroup <= 2 * 90, `the browser stood still for ${ longestGroup } ms` );
+
+	}
+
+} );
+
+test( 'shaders that are deleted at once do not make the next group a big one', () => {
+
+	const { gl, state, run, end } = invent( { extension: true, ms: 90 } );
+
+	try {
+
+		nonBlockingLinks( gl );
+		const deleted = { name: 'deleted' }, programs = Array.from( { length: 20 }, ( _, name ) => ( { name } ) );
+		gl.linkProgram( deleted );
+		run( () => state.order.length === 1 );
+		gl.deleteProgram( deleted );
+		const { now } = performance, { clock } = state;
+		performance.now = () => clock; // some browsers round the time to 100 ms
+		for ( const program of programs ) gl.linkProgram( program );
+		run( () => state.order.length > 1 );
+		performance.now = now;
+		assert.deepEqual( state.order, [ 'deleted', 0 ] );
+
+	} finally { end(); }
+
+} );
 
 test( 'a question that cannot wait gets the right answer', () => {
 

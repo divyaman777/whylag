@@ -560,6 +560,27 @@ test( 'a hidden page', async () => {
 
 } );
 
+test( 'few pipelines at a time', async () => {
+
+	const { prototype } = GPUDevice, { createRenderPipelineAsync } = prototype, game = await start( { passes: true } );
+	let open = 0, most = 0;
+
+	prototype.createRenderPipelineAsync = function ( descriptor ) {
+
+		const result = createRenderPipelineAsync.call( this, descriptor ), close = () => { open --; };
+		most = Math.max( most, ++ open );
+		result.then( close, close );
+		return result;
+
+	};
+
+	try { done( await warm( game ) ); } finally { prototype.createRenderPipelineAsync = createRenderPipelineAsync; }
+	game.end();
+	check( most <= 8, `${ most } at the same time` );
+	return `${ most } at the same time`;
+
+}, kind === 'webgpu' );
+
 test( 'no step before the browser has drawn the last one', async () => {
 
 	// A browser that is busy with shaders draws no frame for a while. More work for it would only make that longer.
@@ -599,12 +620,12 @@ notCovered( 'a material nobody told it about', ( { scene } ) => { const mesh = s
 
 // one line for each test
 
-const only = query.get( 'only' ), gpu = await findGpu();
+const only = ( query.get( 'only' ) || '' ).split( '|' ), gpu = await findGpu();
 await send( gpu === null ? { skip: kind === 'webgpu' ? 'This browser has no WebGPU here' : 'This browser has no WebGL 2 here' } : { gpu } );
 
 for ( const { name, run } of gpu === null ? [] : tests ) {
 
-	if ( only !== null && name.includes( only ) === false ) continue;
+	if ( only.some( ( text ) => name.includes( text ) ) === false ) continue;
 	const t = performance.now();
 	await send( { start: name } );
 

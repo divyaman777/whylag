@@ -31,9 +31,9 @@ export interface WarmUpOptions<T> {
 	onProgress?: ( ( done: number ) => void ) | undefined;
 	/** The helper stops after this many milliseconds and tells what is missing. Time in which the page is hidden does not count. Default: 40000 */
 	timeLimit?: number | undefined;
-	/** How many milliseconds one step should take. The loading screen stands still that long. Default: 50 */
+	/** How many milliseconds the page should need for one step. The browser needs time for the shaders as well, so the picture can stand still for longer. Default: 50 */
 	slice?: number | undefined;
-	/** So many shaders may be in the works before the next step adds more. Default: 8 */
+	/** When so many shaders are being built, the next ones have to wait. Default: 8 */
 	inFlight?: number | undefined;
 	/** The pixel ratio is multiplied by this meanwhile, so that the GPU has little to draw. Default: 0.05 */
 	pixelRatio?: number | undefined;
@@ -71,13 +71,16 @@ export interface WarmUpResult<T> {
  * Builds the shaders of a game behind the loading screen, so that they do not interrupt the game later. It draws a few objects at a time with
  * the game's own frame function and puts everything back at once. If `frame` throws an exception, the warm-up ends with it.
  *
- * Start the loop of the game after it, and keep the loading screen in front of the canvas until then.
+ * Start the loop of the game after it, and keep the loading screen in front of the canvas until then. A loading bar moves in small jumps
+ * meanwhile. In Firefox the picture stops for every shader as long as it is built, also with functions that are called asynchronous, so there
+ * everything has to be built before play.
  */
 export function warmUp<T>( options: WarmUpOptions<T> ): Promise<WarmUpResult<T>>;
 
 /**
- * Makes `renderer.compileAsync()` work without interruptions in browsers without `KHR_parallel_shader_compile` (Firefox). Call it before the
- * renderer is created. `warmUp()` does not need it, it does the same by itself.
+ * For `renderer.compileAsync()` in browsers without `KHR_parallel_shader_compile` (Firefox): there it does not wait, and all shaders block the
+ * page together when they are used. With this function they are built in small groups, so the page can go on. The picture still stops for each
+ * group. Call it before the renderer is created. `warmUp()` does not need it, it does the same by itself.
  *
  * @param groupTime - Milliseconds the browser may be busy with shaders at a time. Default: 100
  * @returns `false` if it is not possible: WebGL 1 in a browser without the extension.

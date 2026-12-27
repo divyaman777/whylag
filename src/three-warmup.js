@@ -13,7 +13,10 @@
  *   if ( result.complete === false ) console.log( result.missing, result.notDrawn );
  *
  * Works with WebGLRenderer and with WebGPURenderer. The tests in test/three-warmup play a scripted game and count: after `complete: true`
- * nothing is built or used for the first time any more, and all pictures are the same as without the warm-up.
+ * nothing is built or used for the first time any more, and all pictures are the same as without the warm-up. Tested on Linux with an Intel
+ * chip, in Chrome 159 and Firefox 161:
+ *  - three.js 0.188: WebGLRenderer, WebGPURenderer with WebGPU and with WebGL 2. Firefox has WebGPU on Linux only behind two settings.
+ *  - three.js r128: WebGLRenderer, with WebGL 2 and WebGL 1.
  *
  * How it works
  *  1. One object per different material and geometry layout is picked, also among hidden objects, objects behind the camera and `extra`.
@@ -24,6 +27,11 @@
  *
  * Objects are only changed during a call of `frame` and put back at once, so the game can go on loading and adding objects. These are
  * included when they arrive before the end. The canvas shows unfinished pictures meanwhile, so keep the loading screen in front of it.
+ *
+ * A loading bar moves in small jumps, because browsers cannot show new pictures while they are busy with shaders. In Firefox (measured on
+ * Linux) the picture stops for every shader as long as it is built, also with functions that are called asynchronous, like
+ * `renderer.compileAsync()` or `createRenderPipelineAsync()` of WebGPU. So nothing can be built unnoticed during play there, all of it has
+ * to be done before.
  *
  * What it cannot know: shaders are still built later if the game
  *  - changes the number of lights, or of lights with shadows, also through lights in `extra`,
@@ -110,9 +118,10 @@ function deferLinks( gl, groupTime = 100 ) {
 		if ( startTime > 0 && isFinished() ) {
 
 			// Some drivers build side by side. A group of one that takes 70 of 100 ms has to grow, or nobody would ever notice.
+			// But it is never more than twice as big as the last one: many slow shaders can follow a quick one.
 
-			const part = ( performance.now() - startTime ) / groupTime;
-			group = Math.max( 1, Math.min( 16, Math.max( Math.round( group / part ), part < 0.8 ? group + 1 : 0 ) ) );
+			const { size } = running, part = Math.max( 1, performance.now() - startTime ) / groupTime;
+			group = Math.max( 1, Math.min( 16, 2 * size, Math.max( Math.round( size / part ), part < 0.8 ? size + 1 : 0 ) ) );
 			startTime = 0;
 
 			for ( const program of running ) {
@@ -223,8 +232,9 @@ function deferLinks( gl, groupTime = 100 ) {
 }
 
 /**
- * Builds the programs of a WebGL context without blocking the page, in every browser. three.js asks "is this program ready?" with
- * KHR_parallel_shader_compile and falls back to waiting where it is missing (Firefox). This function answers that question itself:
+ * Builds the programs of a WebGL context without blocking the page, in every browser. The picture can still stop for each group in Firefox.
+ * three.js asks "is this program ready?" with KHR_parallel_shader_compile and falls back to waiting where it is missing (Firefox). This
+ * function answers that question itself:
  *
  *  - Programs are handed to the browser in small groups. The next group follows when the last one is finished.
  *  - Without the extension, a fence behind the group tells when that is.
@@ -359,10 +369,10 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
  *
  * Without these functions it still works, but every shader blocks the page while it is built.
  */
-function collectPipelines( renderer, nonBlocking, isLost ) {
+function collectPipelines( renderer, nonBlocking, isLost, most ) {
 
 	const { backend, _pipelines: pipelines } = renderer, building = new Set();
-	let started = 0, objects = new Set(), drawn = new Set(), leftOut = new Set();
+	let started = 0, objects = new Set(), drawn = new Set(), leftOut = new Set(), limited = false;
 
 	const undo = [ replace( backend, 'createRenderPipeline', ( usual ) => function () { started ++; return usual.apply( backend, arguments ); } ) ];
 
@@ -381,6 +391,16 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 		replace( pipelines, 'getForRender', ( usual ) => ( renderObject, promises = null ) => {
 
 			const own = objects.has( renderObject.object ), list = promises || ( own && nonBlocking ? [] : null ), length = list === null ? 0 : list.length;
+
+			// The picture stands still when the browser builds too many at the same time. The next steps ask again.
+
+			if ( own && nonBlocking && limited && building.size >= most && pipelines.get( renderObject ).pipeline === undefined ) {
+
+				leftOut.add( renderObject.object );
+				return;
+
+			}
+
 			const pipeline = usual.call( pipelines, renderObject, list );
 
 			for ( const promise of list === null ? [] : list.slice( length ) ) {
@@ -420,7 +440,7 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 
 		},
 
-		begin( set ) { [ objects, drawn, leftOut ] = [ set, new Set(), new Set() ]; },
+		begin( set, usualChoice ) { [ objects, drawn, leftOut, limited ] = [ set, new Set(), new Set(), usualChoice === false ]; },
 		end() { objects = new Set(); return { drawn, leftOut }; },
 
 		async stop() {
@@ -486,7 +506,7 @@ const turns = new WeakMap(); // renderer -> promise for the end of its last warm
  * @param {Function} [options.onProgress] - Called with a number from 0 to 1.
  * @param {number} [options.timeLimit=40000] - Milliseconds. After this the helper stops and tells what is missing. Time in which the page is hidden does not count.
  * @param {number} [options.slice=50] - Milliseconds of page time per step the helper aims for.
- * @param {number} [options.inFlight=8] - Shaders the browser gets at the same time.
+ * @param {number} [options.inFlight=8] - When so many shaders are being built, the next ones have to wait.
  * @param {number} [options.pixelRatio=0.05] - Used while warming up, so that the GPU has little to draw. Shaders do not depend on it.
  * @param {boolean} [options.nonBlocking=true] - false: every shader blocks the page while it is built, as three.js does by itself.
  * @return {Promise<Object>} What was done and what is missing, see types/three-warmup.d.ts.
@@ -666,7 +686,7 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 	const { width, height } = renderer.domElement, usualRatio = renderer.getPixelRatio(), lowRatio = usualRatio * Math.min( 1, Math.max( pixelRatio, 8 / Math.min( width, height ) ) );
 	const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
 	const viewport = renderer.getViewport( { copy: ( { x, y, z, w } ) => [ x, y, z, w ] } );
-	const collector = ( classic ? collectPrograms : collectPipelines )( renderer, nonBlocking, isLost );
+	const collector = ( classic ? collectPrograms : collectPipelines )( renderer, nonBlocking, isLost, inFlight );
 
 	try {
 

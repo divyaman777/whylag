@@ -1,4 +1,4 @@
-// Types for stutterscope/three-warmup. Written by hand, because the code itself is plain JavaScript (in ../src).
+// Types for whylag/three-warmup. Written by hand, because the code itself is plain JavaScript (in ../src).
 //
 // @types/three is not needed: the few things that matter are described here, so this fits every version of three.js. If you do have it, the
 // lists of objects in the result get its type `Object3D`.

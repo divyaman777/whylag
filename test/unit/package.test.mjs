@@ -9,8 +9,8 @@ import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { fakeBrowser } from './fake-browser.mjs';
 
-const root = path.join( import.meta.dirname, '../..' ), temp = fs.mkdtempSync( path.join( fs.realpathSync.native( os.tmpdir() ), 'stutterscope-package-' ) );
-const project = path.join( temp, 'project' ), installed = path.join( project, 'node_modules/stutterscope' );
+const root = path.join( import.meta.dirname, '../..' ), temp = fs.mkdtempSync( path.join( fs.realpathSync.native( os.tmpdir() ), 'whylag-package-' ) );
+const project = path.join( temp, 'project' ), installed = path.join( project, 'node_modules/whylag' );
 const read = ( name ) => fs.readFileSync( path.join( installed, name ), 'utf8' );
 
 // npm passes its options on to everything it starts. "npm publish --dry-run" runs these tests too, and then nothing would be packed.
@@ -50,7 +50,7 @@ after( () => fs.rmSync( temp, { recursive: true, force: true, maxRetries: 10, re
 test( 'only files that users need are packed, and nothing private', () => {
 
 	const files = fs.readdirSync( installed, { recursive: true } ).map( ( name ) => name.replaceAll( '\\', '/' ) ).filter( ( name ) => fs.statSync( path.join( installed, name ) ).isFile() );
-	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/(cli\/)?[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
+	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/(cli\/)?[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/whylag\.js|bin\/whylag\.mjs)$/;
 	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
 	const kib = files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) / 1024;
 	assert.ok( kib < 600, `${ kib.toFixed( 0 ) } KiB: is there a file that does not belong here?` );
@@ -85,7 +85,7 @@ test( 'bundlers do not leave out the console version', () => {
 
 test( 'can be imported without a browser, as in server-side rendering', () => {
 
-	const code = 'import * as a from "stutterscope"; import * as b from "stutterscope/three-warmup"; console.log( Object.keys( a ).join(), Object.keys( b ).join() );';
+	const code = 'import * as a from "whylag"; import * as b from "whylag/three-warmup"; console.log( Object.keys( a ).join(), Object.keys( b ).join() );';
 	assert.equal( succeed( [ '--input-type=module', '-e', code ] ).trim(), 'diagnose,paceFrames,showPanel nonBlockingLinks,warmUp' );
 
 } );
@@ -109,7 +109,7 @@ test( 'nothing is sent or stored, as promised in SECURITY.md', () => {
 
 test( 'the command starts', () => {
 
-	assert.equal( succeed( [ npm, 'exec', '--offline', '--', 'stutterscope', '--version' ] ).trim(), JSON.parse( read( 'package.json' ) ).version );
+	assert.equal( succeed( [ npm, 'exec', '--offline', '--', 'whylag', '--version' ] ).trim(), JSON.parse( read( 'package.json' ) ).version );
 
 } );
 
@@ -208,24 +208,24 @@ const realObjects = async () => {
 		panel.close();
 
 		const names = '{ diagnose: "function"; showPanel: "function"; paceFrames: "function"; scope: "object" }';
-		vm.runInThisContext( read( 'dist/stutterscope.js' ) );
-		objects.consoleVersion = [ `${ names } & Record<keyof typeof stutterscope, string>`, kinds( globalThis.stutterscope ) ];
-		globalThis.stutterscope.close();
-		globalThis.stutterscopeOptions = { panel: false };
-		vm.runInThisContext( read( 'dist/stutterscope.js' ) );
-		objects.withoutPanel = [ names, kinds( globalThis.stutterscope ) ];
-		globalThis.stutterscope.scope.stop();
+		vm.runInThisContext( read( 'dist/whylag.js' ) );
+		objects.consoleVersion = [ `${ names } & Record<keyof typeof whylag, string>`, kinds( globalThis.whylag ) ];
+		globalThis.whylag.close();
+		globalThis.whylagOptions = { panel: false };
+		vm.runInThisContext( read( 'dist/whylag.js' ) );
+		objects.withoutPanel = [ names, kinds( globalThis.whylag ) ];
+		globalThis.whylag.scope.stop();
 
 	} finally {
 
-		for ( const recorder of [ scope, globalThis.stutterscope?.scope ] ) recorder?.stop(); // a running one would keep Node.js alive, also after an error
-		delete globalThis.stutterscope;
-		delete globalThis.stutterscopeOptions;
+		for ( const recorder of [ scope, globalThis.whylag?.scope ] ) recorder?.stop(); // a running one would keep Node.js alive, also after an error
+		delete globalThis.whylag;
+		delete globalThis.whylagOptions;
 		browser.close();
 
 	}
 
-	return `import type { Frame, Pacing, Panel, Report, Scope } from 'stutterscope';\nimport type {} from 'stutterscope/console';\n\n`
+	return `import type { Frame, Pacing, Panel, Report, Scope } from 'whylag';\nimport type {} from 'whylag/console';\n\n`
 		+ Object.entries( objects ).map( ( [ name, [ type, value ] ] ) => `export const ${ name }: ${ type } = ${ JSON.stringify( value, null, '\t' ) };\n` ).join( '\n' );
 
 };

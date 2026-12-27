@@ -6,7 +6,7 @@ import { LIBRARY } from './answers.js';
 import { OURS } from './profile.js';
 
 /** In a worker, the recorder calls this function when it starts. */
-export const STARTED = '__stutterscopeStarted';
+export const STARTED = '__whylagStarted';
 
 // The recorder gets a private name, because the game may use this library itself.
 //
@@ -19,12 +19,12 @@ export const RECORDER = `( () => {
 
 const start = () => {
 
-	globalThis.__stutterscope?.scope.stop();
-	globalThis.stutterscopeOptions = { panel: false };
+	globalThis.__whylag?.scope.stop();
+	globalThis.whylagOptions = { panel: false };
 	${ LIBRARY }
-	Object.defineProperty( globalThis, '__stutterscope', { value: { scope: stutterscope.scope, id: Math.random() }, configurable: true } );
-	delete globalThis.stutterscope;
-	delete globalThis.stutterscopeOptions;
+	Object.defineProperty( globalThis, '__whylag', { value: { scope: whylag.scope, id: Math.random() }, configurable: true } );
+	delete globalThis.whylag;
+	delete globalThis.whylagOptions;
 	globalThis.${ STARTED }?.( '' );
 
 };
@@ -48,12 +48,12 @@ export const SNAPSHOT = `( ( { scope, id } = {} ) => {
 	if ( scope === undefined ) return;
 	const begun = performance.now(), report = scope.report();
 	return { id, address: String( location ), report, hidden: globalThis.document?.visibilityState === 'hidden', ms: performance.now() - begun };
-} )( globalThis.__stutterscope )`;
+} )( globalThis.__whylag )`;
 
-export const RESET = 'globalThis.__stutterscope?.scope.reset()';
+export const RESET = 'globalThis.__whylag?.scope.reset()';
 
 /** Finds out in one page what keeps the GPU busy. Gives the result, or the `problem`. */
-export const testGpu = ( id ) => `globalThis.__stutterscope?.id === ${ id } ? __stutterscope.scope.testGpu().catch( ( error ) => ( { problem: error.message } ) ) : undefined`;
+export const testGpu = ( id ) => `globalThis.__whylag?.id === ${ id } ? __whylag.scope.testGpu().catch( ( error ) => ( { problem: error.message } ) ) : undefined`;
 
 /** What is wrong with the page that was opened: the status of the server's answer, 404 for example. Nothing if it is all right. Only a page with code can still become a game. */
 export const WRONG_PAGE = `( () => {

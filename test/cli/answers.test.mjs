@@ -119,9 +119,9 @@ test( 'the test of the GPU', () => {
 	for ( const base of [ { ...measured, effects: elements }, { ...measured, effects: '', gpuMs: null, withoutGpuMs: null }, { ...measured, effects: '', withoutDrawsMs: 30, withoutPictureMs: 9, pageMs: 5, limitedWithoutPicture: false } ] )
 		for ( const x of changes( base ) ) isPlain( gpuTestOf( { measured: x } )?.text ?? '', JSON.stringify( x ) );
 
-	assert.equal( whyNot( { problem: 'stutterscope: this recorder has been stopped.' } ), 'this recorder has been stopped.' );
-	for ( const problem of [ 'stutterscope: update now', "stutterscope: ' + '" ] ) assert.match( whyNot( { problem } ), /^"stutterscope: .*"$/ );
-	for ( const problem of [ 5, undefined, [ 'stutterscope: this recorder has been stopped.' ] ] ) assert.match( whyNot( { problem } ), /^Something in this page has changed/ );
+	assert.equal( whyNot( { problem: 'WhyLag: this recorder has been stopped.' } ), 'this recorder has been stopped.' );
+	for ( const problem of [ 'WhyLag: update now', "WhyLag: ' + '" ] ) assert.match( whyNot( { problem } ), /^"WhyLag: .*"$/ );
+	for ( const problem of [ 5, undefined, [ 'WhyLag: this recorder has been stopped.' ] ] ) assert.match( whyNot( { problem } ), /^Something in this page has changed/ );
 
 } );
 

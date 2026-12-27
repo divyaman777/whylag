@@ -14,7 +14,7 @@ import { busiest, FRAMES, inWords } from './profile.js';
 import { ABILITIES, isFine, RESET, SNAPSHOT, testGpu, WRONG_PAGE } from './recorder.js';
 
 const VERSION = JSON.parse( fs.readFileSync( new URL( '../../package.json', import.meta.url ), 'utf8' ) ).version;
-const REPORT = 'Please report it: https://github.com/divyaman777/stutterscope/issues';
+const REPORT = 'Please report it: https://github.com/divyaman777/whylag/issues';
 const SLOW = 50; // milliseconds, from here on the recorder calls a frame slow
 const PATIENCE = 30; // seconds for a page that stands still when the recording ends
 
@@ -31,7 +31,7 @@ const later = ( seconds, text ) => setTimeout( () => say( text ), 1000 * seconds
 /** @return {Promise<number>} The exit code. The help explains it. */
 export async function main( args ) {
 
-	for ( const stream of [ process.stdout, process.stderr ] ) stream.on( 'error', () => {} ); // `stutterscope ... | head` closes it early
+	for ( const stream of [ process.stdout, process.stderr ] ) stream.on( 'error', () => {} ); // `whylag ... | head` closes it early
 
 	try {
 
@@ -46,7 +46,7 @@ export async function main( args ) {
 
 	} catch ( error ) {
 
-		await say( error instanceof Problem ? error.message : `stutterscope itself has made a mistake: ${ error.message }. ${ REPORT }` );
+		await say( error instanceof Problem ? error.message : `WhyLag itself has made a mistake: ${ error.message }. ${ REPORT }` );
 		return error instanceof Problem ? error.code : 1;
 
 	}

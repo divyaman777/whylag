@@ -9,7 +9,7 @@ import { CAUSES, describe, HINTS, summarize } from '../explain.js';
 import { judge } from '../gpu-test.js';
 
 /** The code of the recorder. Every word that it can say stands in there. */
-export const LIBRARY = fs.readFileSync( new URL( '../../dist/stutterscope.js', import.meta.url ), 'utf8' );
+export const LIBRARY = fs.readFileSync( new URL( '../../dist/whylag.js', import.meta.url ), 'utf8' );
 
 const CHANGED = 'Something in this page has changed the recorder, or functions of the browser that the recorder needs.';
 export const NO_USE = `${ CHANGED } So there is no answer.`;
@@ -82,8 +82,8 @@ export function gpuTestOf( { measured } ) {
 /** Why testGpu() did not work. Its own sentences stay as they are. */
 export function whyNot( { problem } ) {
 
-	const isOurs = typeof problem === 'string' && problem.startsWith( 'stutterscope: ' ) && LIBRARY.includes( `'${ problem }'` );
-	return ( isOurs ? problem.replace( 'stutterscope: ', '' ) : quoted( problem ) ) || CHANGED;
+	const isOurs = typeof problem === 'string' && problem.startsWith( 'WhyLag: ' ) && LIBRARY.includes( `'${ problem }'` );
+	return ( isOurs ? problem.replace( 'WhyLag: ', '' ) : quoted( problem ) ) || CHANGED;
 
 }
 

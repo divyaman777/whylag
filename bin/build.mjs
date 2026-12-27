@@ -1,4 +1,4 @@
-// Puts everything into one plain script for the browser console: dist/stutterscope.js. No dependencies.
+// Puts everything into one plain script for the browser console: dist/whylag.js. No dependencies.
 // Every file stays in a function of its own, so equal names in two files do no harm. Only `import { a, b } from './file.js'` and
 // `export function` / `export async function` / `export const` are understood. Anything else stops the build.
 import fs from 'node:fs';
@@ -25,14 +25,14 @@ const pack = ( file ) => {
 export const bundle = () => {
 
 	done.clear();
-	return `// stutterscope: paste this into the console of a running web game. It adds a small panel that says why the game stutters.
+	return `// WhyLag: paste this into the console of a running web game. It adds a small panel that says why the game stutters.
 // Nothing leaves your computer.
 ( () => {
 
-globalThis.stutterscope?.close?.();
+globalThis.whylag?.close?.();
 
-${ [ 'diagnose.js', 'panel.js', 'pace.js' ].map( pack ).join( '' ) }const auto = globalThis.stutterscopeOptions || {};
-globalThis.stutterscope = { diagnose, showPanel, paceFrames, ...( auto.panel === false || ! globalThis.document ? { scope: diagnose( auto ) } : showPanel( auto ) ) };
+${ [ 'diagnose.js', 'panel.js', 'pace.js' ].map( pack ).join( '' ) }const auto = globalThis.whylagOptions || {};
+globalThis.whylag = { diagnose, showPanel, paceFrames, ...( auto.panel === false || ! globalThis.document ? { scope: diagnose( auto ) } : showPanel( auto ) ) };
 
 } )();
 `;
@@ -43,7 +43,7 @@ if ( process.argv[ 1 ] === import.meta.filename ) {
 
 	const code = bundle();
 	fs.mkdirSync( new URL( 'dist/', root ), { recursive: true } );
-	fs.writeFileSync( new URL( 'dist/stutterscope.js', root ), code );
-	console.log( `dist/stutterscope.js, ${ ( code.length / 1024 ).toFixed( 1 ) } KiB` );
+	fs.writeFileSync( new URL( 'dist/whylag.js', root ), code );
+	console.log( `dist/whylag.js, ${ ( code.length / 1024 ).toFixed( 1 ) } KiB` );
 
 }

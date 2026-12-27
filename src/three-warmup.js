@@ -1,7 +1,7 @@
 /**
  * Builds the shaders of a three.js game behind the loading screen, so that they do not interrupt the game later.
  *
- *   import { warmUp } from 'stutterscope/three-warmup';
+ *   import { warmUp } from 'whylag/three-warmup';
  *
  *   const result = await warmUp( {
  *       renderer, scene,

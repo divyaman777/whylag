@@ -1,7 +1,7 @@
 /**
  * diagnose() - tells why a WebGL or WebGPU game stutters. Works with any engine, uses only standard browser functions.
  *
- *   import { diagnose } from 'stutterscope';
+ *   import { diagnose } from 'whylag';
  *   const scope = diagnose();      // at the start, or later in a running game. In the worker, if the game draws there.
  *   ...play...
  *   console.log( scope.text() );   // or scope.report() for the numbers
@@ -81,7 +81,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	const root = globalThis, page = root.document; // a worker has no document
 	const raf = nativeOf( 'requestAnimationFrame' ), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' ), submit = originalOf( root.GPUQueue?.prototype, 'submit' ), now = () => performance.now();
 
-	if ( typeof raf !== 'function' ) throw new Error( 'stutterscope: there is no requestAnimationFrame here. Start it in the page, or in the worker that draws.' );
+	if ( typeof raf !== 'function' ) throw new Error( 'WhyLag: there is no requestAnimationFrame here. Start it in the page, or in the worker that draws.' );
 
 	const patches = createPatches(), { replace } = patches;
 	const linked = new WeakSet(), unused = new WeakSet(); // shaders the browser may still be working on; programs that were not used yet
@@ -1176,7 +1176,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const test = async ( options ) => {
 
-		if ( running === false ) throw new Error( 'stutterscope: this recorder has been stopped.' );
+		if ( running === false ) throw new Error( 'WhyLag: this recorder has been stopped.' );
 		frame.test = true;
 
 		try {

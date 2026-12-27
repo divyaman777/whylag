@@ -83,7 +83,7 @@
 	const bar = document.querySelector( '#bar' );
 
 	if ( location.search === '?without' ) play();
-	else import( '../src/three-warmup.js' ) // in your own project: a copy of this file, or https://cdn.jsdelivr.net/npm/stutterscope/src/three-warmup.js
+	else import( '../src/three-warmup.js' ) // in your own project: a copy of this file, or https://cdn.jsdelivr.net/npm/whylag/src/three-warmup.js
 		.then( ( { warmUp } ) => warmUp( { renderer, scene, frame, extra: [ ghost ], onProgress: ( done ) => { bar.value = done; } } ) )
 		.catch( ( error ) => console.error( error ) )
 		.then( play );

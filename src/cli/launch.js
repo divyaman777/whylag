@@ -31,7 +31,7 @@ export function launch( { name, program }, { args, env = () => ( {} ), pipes = [
 
 	try {
 
-		profile = fs.mkdtempSync( path.join( home( program ), 'stutterscope-' ) );
+		profile = fs.mkdtempSync( path.join( home( program ), 'whylag-' ) );
 		all = args( profile ); // Firefox gets its settings as files
 
 	} catch ( { message } ) {

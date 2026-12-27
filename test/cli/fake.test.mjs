@@ -19,7 +19,7 @@ test.after( () => fs.rmSync( made, { recursive: true } ) );
 const run = ( mode, { program = chrome, out = 'pipe', args = [ '--seconds', '3' ], env = {} } = {} ) => {
 
 	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ); // everything of this run lands here
-	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/stutterscope.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', stdio: [ 'ignore', out, 'pipe' ], env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
+	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/whylag.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', stdio: [ 'ignore', out, 'pipe' ], env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
 	assert.deepEqual( fs.readdirSync( folder ), [], 'a folder was left' );
 	fs.rmdirSync( folder );
 	return { status, stdout, stderr, last: stderr.trim().split( '\n' ).pop() };
@@ -108,7 +108,7 @@ test( 'the GPU is tested where that helps', { skip }, () => {
 	const { gpuTest } = JSON.parse( play( { main: 'gpu' }, {}, [ '--json' ] ).stdout )[ 0 ];
 	assert.deepEqual( [ gpuTest.main, gpuTest.frameMs, gpuTest.measured.draws ], [ 'pixels', 40, 5 ] );
 
-	for ( const [ test, words ] of [ [ { problem: 'stutterscope: hardly anything was drawn during the GPU test. The game has to run and be visible.' }, 'hardly anything was drawn during the GPU test. The game has to run and be visible.' ],
+	for ( const [ test, words ] of [ [ { problem: 'WhyLag: hardly anything was drawn during the GPU test. The game has to run and be visible.' }, 'hardly anything was drawn during the GPU test. The game has to run and be visible.' ],
 		[ { problem: 'Update now' }, '"Update now"' ], [ { text: 'invented' }, 'Something in this page has changed the recorder, or functions of the browser that the recorder needs.' ] ] ) {
 
 		const failed = play( { main: 'gpu' }, { test } );
@@ -122,13 +122,13 @@ test( 'the GPU is tested where that helps', { skip }, () => {
 
 test( 'the recorder in the page has made a mistake', { skip }, () => {
 
-	const error = 'TypeError: x is not a function\n    at next (stutterscope:5:3)', args = [ '--seconds', '1' ], asks = /mistake.* Please report it: https:\/\/github\.com\//;
+	const error = 'TypeError: x is not a function\n    at next (whylag:5:3)', args = [ '--seconds', '1' ], asks = /mistake.* Please report it: https:\/\/github\.com\//;
 	const later = run( JSON.stringify( { report: { main: 'gpu', error } } ), { args } ), json = run( JSON.stringify( { report: { error } } ), { args: [ ...args, '--json' ] } ), atOnce = run( JSON.stringify( { report: { drawnFrames: 0, error } } ), { args } );
 
 	assert.match( later.stdout, /frames per second/, 'the numbers up to then are right' );
 	assert.doesNotMatch( later.stderr, /Testing/, 'a recorder that has stopped cannot test' );
-	assert.equal( JSON.parse( json.stdout )[ 0 ].error, 'TypeError: x is not a function at next (stutterscope:5:3)' );
-	assert.match( atOnce.last, /"TypeError: x is not a function at next \(stutterscope:5:3\)"\. Please/ );
+	assert.equal( JSON.parse( json.stdout )[ 0 ].error, 'TypeError: x is not a function at next (whylag:5:3)' );
+	assert.match( atOnce.last, /"TypeError: x is not a function at next \(whylag:5:3\)"\. Please/ );
 	for ( const x of [ later, json, atOnce ] ) { assert.equal( x.status, 1 ); assert.match( x.last, asks ); }
 
 } );

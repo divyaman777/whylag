@@ -15,14 +15,14 @@
 
 import { nameOf, quoted } from './answers.js';
 
-export const OURS = 'stutterscope'; // Chrome calls all code of this tool so
+export const OURS = 'whylag'; // Chrome calls all code of this tool so
 const GC = 'garbage collection', BROWSER = 'the browser itself', NAMELESS = 'a function without a name';
-const CLOCK = 'stutterscopeClock';
+const CLOCK = 'whylagClock';
 
 /** What the page with this recorder answers for the comparison of the clocks, and the start and length of its frames. */
 export const FRAMES = ( id ) => `( () => {
-	if ( globalThis.__stutterscope?.id !== ${ id } ) return;
-	const frames = __stutterscope.scope.frames().map( ( f ) => [ f.start, f.ms ] );
+	if ( globalThis.__whylag?.id !== ${ id } ) return;
+	const frames = __whylag.scope.frames().map( ( f ) => [ f.start, f.ms ] );
 	const clock = ( function ${ CLOCK }() { const from = performance.now(); let to = from; while ( to < from + 20 ) to = performance.now(); return [ from, to ]; } )();
 	return { clock, frames };
 } )()`;

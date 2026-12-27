@@ -1,4 +1,4 @@
-// Types for stutterscope. Written by hand, because the code itself is plain JavaScript (in ../src).
+// Types for WhyLag. Written by hand, because the code itself is plain JavaScript (in ../src).
 
 /**
  * What a frame waits for:
@@ -107,7 +107,7 @@ export interface Report {
 	canvas: [ width: number, height: number ] | null;
 	/** Last result of `testGpu()`. `null` if it has not run since the start or the last `reset()`. */
 	gpuTest: GpuTest | null;
-	/** An error in stutterscope itself. The game goes on, but the recording ended there. `null`: there was none. */
+	/** An error in WhyLag itself. The game goes on, but the recording ended there. `null`: there was none. */
 	error: string | null;
 }
 

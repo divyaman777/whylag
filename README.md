@@ -1,4 +1,4 @@
-# stutterscope
+# WhyLag
 
 **Tells you why a web game stutters, and how much faster it can get.**
 
@@ -24,7 +24,7 @@ It is not on npm yet. `npx` gets it from GitHub.
 **1. Check any game with one command.** It opens the game in a fresh window of your installed browser. Play until it closes.
 
 ```
-npx --allow-git=root github:divyaman777/stutterscope https://example.com/game --skip 10 --seconds 30
+npx --allow-git=root github:divyaman777/whylag https://example.com/game --skip 10 --seconds 30
 ```
 
 | Option | What it does |
@@ -38,16 +38,16 @@ It needs Node.js 22 or later, and Git. npm 12 allows packages from GitHub only w
 
 The answer names the cause and the functions that took the most time. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
 
-**2. Check a running game in any browser, Safari too.** Open the developer console, paste the content of [`dist/stutterscope.js`](dist/stutterscope.js), and a small panel appears. When you paste for the first time, Chrome and Firefox ask you to type `allow pasting`. In Safari, first switch on "Show features for web developers" in the advanced settings. If the game sits inside another page, select its frame in the console before.
+**2. Check a running game in any browser, Safari too.** Open the developer console, paste the content of [`dist/whylag.js`](dist/whylag.js), and a small panel appears. When you paste for the first time, Chrome and Firefox ask you to type `allow pasting`. In Safari, first switch on "Show features for web developers" in the advanced settings. If the game sits inside another page, select its frame in the console before.
 
 **3. Build it into your game.**
 
 ```
-npm install --allow-git=root github:divyaman777/stutterscope
+npm install --allow-git=root github:divyaman777/whylag
 ```
 
 ```js
-import { showPanel } from 'stutterscope';
+import { showPanel } from 'whylag';
 
 if ( location.search.includes( 'debug' ) ) showPanel();
 ```
@@ -55,7 +55,7 @@ if ( location.search.includes( 'debug' ) ) showPanel();
 Without the panel, also inside a worker:
 
 ```js
-import { diagnose } from 'stutterscope';
+import { diagnose } from 'whylag';
 
 const scope = diagnose();
 // ...play...
@@ -109,7 +109,7 @@ Glass menus over a game are easy to overlook. On our laptop, one blurred layer o
 `warmUp()` builds all shaders of a three.js game behind your loading screen, so that they do not interrupt play. It draws one object of every kind with your own `frame` function, a few at a time, and puts everything back.
 
 ```js
-import { warmUp } from 'stutterscope/three-warmup';
+import { warmUp } from 'whylag/three-warmup';
 
 // ...load the game, keep the loading screen...
 const result = await warmUp( {
@@ -146,7 +146,7 @@ The tests play a small game with all kinds of lights, materials and effects: not
 ## Shorter reaction time
 
 ```js
-import { paceFrames } from 'stutterscope';
+import { paceFrames } from 'whylag';
 
 paceFrames(); // before the game starts its loop
 ```

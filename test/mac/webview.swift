@@ -39,7 +39,7 @@ final class Browser: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKSc
 		let area = hidden ? NSRect( x: -30000, y: -30000, width: 1920, height: 1080 ) : NSScreen.main?.visibleFrame ?? NSRect( x: 0, y: 0, width: 1280, height: 800 )
 		window = NSWindow( contentRect: area, styleMask: hidden ? .borderless : [ .titled, .closable, .resizable ], backing: .buffered, defer: false )
 		window.setFrame( area, display: true )
-		window.title = "stutterscope test"
+		window.title = "WhyLag test"
 		window.isReleasedWhenClosed = false
 
 		view = WKWebView( frame: window.contentLayoutRect, configuration: configuration )

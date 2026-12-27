@@ -1,8 +1,8 @@
-// stutterscope: paste this into the console of a running web game. It adds a small panel that says why the game stutters.
+// WhyLag: paste this into the console of a running web game. It adds a small panel that says why the game stutters.
 // Nothing leaves your computer.
 ( () => {
 
-globalThis.stutterscope?.close?.();
+globalThis.whylag?.close?.();
 
 const { originalOf, nativeOf, createPatches } = ( () => {
 
@@ -101,7 +101,7 @@ const { isHolding, paceFrames, holdLoops } = ( () => {
 /**
  * paceFrames() - keeps the GPU queue short, so that the game reacts quickly and does not freeze in bursts when the GPU is too slow.
  *
- *   import { paceFrames } from 'stutterscope';
+ *   import { paceFrames } from 'whylag';
  *   const pacing = paceFrames();   // before the game starts its loop
  *
  * Browsers let a page prepare new frames while many older ones still wait for the GPU. The player then sees an old picture. This function
@@ -1492,9 +1492,9 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, lo
 		for ( let i = 0; i < times && ( i === 0 || isLate() === false ); i ++ ) for ( const name of names ) {
 
 			const list = await play( name );
-			if ( stopped ) throw new Error( 'stutterscope: this recorder has been stopped.' );
+			if ( stopped ) throw new Error( 'WhyLag: this recorder has been stopped.' );
 			if ( name === 'noPicture' && ( list.length < 3 || isPossible === false ) ) return; // a game may wait for something that it has drawn
-			if ( list.length < 3 ) throw new Error( 'stutterscope: hardly anything was drawn during the GPU test. The game has to run and be visible.' );
+			if ( list.length < 3 ) throw new Error( 'WhyLag: hardly anything was drawn during the GPU test. The game has to run and be visible.' );
 			steps[ name ].push( list );
 
 		}
@@ -1705,7 +1705,7 @@ const { diagnose } = ( () => {
 /**
  * diagnose() - tells why a WebGL or WebGPU game stutters. Works with any engine, uses only standard browser functions.
  *
- *   import { diagnose } from 'stutterscope';
+ *   import { diagnose } from 'whylag';
  *   const scope = diagnose();      // at the start, or later in a running game. In the worker, if the game draws there.
  *   ...play...
  *   console.log( scope.text() );   // or scope.report() for the numbers
@@ -1779,7 +1779,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	const root = globalThis, page = root.document; // a worker has no document
 	const raf = nativeOf( 'requestAnimationFrame' ), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' ), submit = originalOf( root.GPUQueue?.prototype, 'submit' ), now = () => performance.now();
 
-	if ( typeof raf !== 'function' ) throw new Error( 'stutterscope: there is no requestAnimationFrame here. Start it in the page, or in the worker that draws.' );
+	if ( typeof raf !== 'function' ) throw new Error( 'WhyLag: there is no requestAnimationFrame here. Start it in the page, or in the worker that draws.' );
 
 	const patches = createPatches(), { replace } = patches;
 	const linked = new WeakSet(), unused = new WeakSet(); // shaders the browser may still be working on; programs that were not used yet
@@ -2874,7 +2874,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const test = async ( options ) => {
 
-		if ( running === false ) throw new Error( 'stutterscope: this recorder has been stopped.' );
+		if ( running === false ) throw new Error( 'WhyLag: this recorder has been stopped.' );
 		frame.test = true;
 
 		try {
@@ -2931,7 +2931,7 @@ const { showPanel } = ( () => {
 function showPanel( { seconds = 20, ...options } = {} ) {
 
 	const scope = diagnose( options ), box = document.createElement( 'section' ), output = document.createElement( 'div' ), aborter = new AbortController(), { signal } = aborter;
-	box.setAttribute( 'aria-label', 'stutterscope' );
+	box.setAttribute( 'aria-label', 'WhyLag' );
 	box.style.cssText = 'position:fixed;inset:auto auto 8px 8px;z-index:2147483647;margin:0;max-width:min(560px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto;box-sizing:border-box;padding:10px 12px;border:0;border-radius:6px;background:#111d;color:#fff;font:13px/1.45 system-ui,sans-serif;white-space:pre-wrap;text-align:left';
 	box.append( output );
 
@@ -3017,7 +3017,7 @@ return { showPanel };
 
 } )();
 
-const auto = globalThis.stutterscopeOptions || {};
-globalThis.stutterscope = { diagnose, showPanel, paceFrames, ...( auto.panel === false || ! globalThis.document ? { scope: diagnose( auto ) } : showPanel( auto ) ) };
+const auto = globalThis.whylagOptions || {};
+globalThis.whylag = { diagnose, showPanel, paceFrames, ...( auto.panel === false || ! globalThis.document ? { scope: diagnose( auto ) } : showPanel( auto ) ) };
 
 } )();

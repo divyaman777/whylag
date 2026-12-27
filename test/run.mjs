@@ -7,7 +7,7 @@
 // do not: they also work with --hidden, and without a graphics chip.
 //
 // `safari` shows the pages in the WebKit of this Mac, which is the engine of Safari. See mac/webview.swift.
-// STUTTERSCOPE_CHROME_FLAGS: more flags for Chrome and Edge, separated by spaces.
+// WHYLAG_CHROME_FLAGS: more flags for Chrome and Edge, separated by spaces.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,7 +51,7 @@ const buildWebView = () => {
 	if ( platform !== 'darwin' ) throw new Problem( 'Safari can only be tested on a Mac.' );
 	if ( spawnSync( 'xcode-select', [ '-p' ] ).status !== 0 ) throw new Problem( 'Testing the engine of Safari needs Apple\'s command line tools. Install them with: xcode-select --install' );
 
-	const program = path.join( folder, 'stutterscope-webview' );
+	const program = path.join( folder, 'whylag-webview' );
 	const { status, stderr } = spawnSync( 'swiftc', [ '-O', path.join( here, 'mac', 'webview.swift' ), '-o', program ], { encoding: 'utf8', env: { ...env, TMPDIR: folder } } );
 	if ( status !== 0 ) throw new Problem( `The program that shows the page could not be built:\n${ stderr }` );
 	return program;
@@ -74,7 +74,7 @@ const start = ( program, address, hidden ) => {
 	const profile = fs.mkdtempSync( path.join( folder, 'profile-' ) ), log = path.join( folder, 'browser.log' ), output = fs.openSync( log, 'w' );
 	let args;
 
-	if ( program.endsWith( 'stutterscope-webview' ) ) {
+	if ( program.endsWith( 'whylag-webview' ) ) {
 
 		args = [ address, ...( hidden ? [ '--hidden' ] : [] ) ];
 
@@ -86,7 +86,7 @@ const start = ( program, address, hidden ) => {
 
 	} else {
 
-		args = [ `--user-data-dir=${ profile }`, ...CHROME, ...( hidden ? HIDDEN_CHROME : [] ), ...( process.getuid?.() === 0 ? [ '--no-sandbox' ] : [] ), ...( env.STUTTERSCOPE_CHROME_FLAGS || '' ).split( ' ' ).filter( Boolean ), address ];
+		args = [ `--user-data-dir=${ profile }`, ...CHROME, ...( hidden ? HIDDEN_CHROME : [] ), ...( process.getuid?.() === 0 ? [ '--no-sandbox' ] : [] ), ...( env.WHYLAG_CHROME_FLAGS || '' ).split( ' ' ).filter( Boolean ), address ];
 
 	}
 
@@ -186,7 +186,7 @@ const run = async () => {
 
 	let program = name === 'safari' ? null : findProgram( name );
 	const snap = program !== null && platform === 'linux' && path.join( os.homedir(), 'snap', isFirefox( program ) ? 'firefox' : path.basename( program ).split( '-' )[ 0 ], 'common' );
-	folder = fs.mkdtempSync( path.join( snap && fs.existsSync( snap ) ? snap : os.tmpdir(), 'stutterscope-test-' ) );
+	folder = fs.mkdtempSync( path.join( snap && fs.existsSync( snap ) ? snap : os.tmpdir(), 'whylag-test-' ) );
 	program ??= buildWebView();
 
 	// One window goes through all pages: the server answers a result with the address of the next page.

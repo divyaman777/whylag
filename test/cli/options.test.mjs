@@ -56,7 +56,7 @@ test( 'servers print 0.0.0.0, but browsers only trust localhost', () => {
 
 test( 'files', () => {
 
-	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope-test-' ) ), file = path.join( folder, 'my game #1.html' );
+	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'whylag-test-' ) ), file = path.join( folder, 'my game #1.html' );
 
 	try {
 

@@ -1,7 +1,7 @@
 // Every line after "@ts-expect-error" is wrong and has to be refused. If the types let one through, the compiler says so.
-import { diagnose, paceFrames, showPanel } from 'stutterscope';
-import type { Report } from 'stutterscope';
-import type {} from 'stutterscope/console';
+import { diagnose, paceFrames, showPanel } from 'whylag';
+import type { Report } from 'whylag';
+import type {} from 'whylag/console';
 
 const scope = diagnose(), report = scope.report(), frame = scope.frames()[ 0 ]!, cause = report.causes[ 0 ]!;
 
@@ -67,12 +67,12 @@ paceFrames( { maxFrames: '2' } );
 paceFrames().skipped = 0;
 
 // @ts-expect-error - has to be true or false
-globalThis.stutterscopeOptions = { panel: 'no' };
+globalThis.whylagOptions = { panel: 'no' };
 // @ts-expect-error - without a panel there is nothing to close
-stutterscope.close();
+whylag.close();
 
 // @ts-expect-error - there is no default export
-import nothing from 'stutterscope';
+import nothing from 'whylag';
 // @ts-expect-error - the files inside the package are not public
-import * as inside from 'stutterscope/src/diagnose.js';
+import * as inside from 'whylag/src/diagnose.js';
 console.log( nothing, inside );

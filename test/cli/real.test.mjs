@@ -1,6 +1,6 @@
 // The command itself, with the real browsers of this computer and without a window. All in one file, because node runs files side by side.
-//   STUTTERSCOPE_CHROME_FLAGS  switches for Chrome and its relatives, separated by spaces
-//   STUTTERSCOPE_BROWSERS      only these, for example "chrome,firefox". One that is missing is a mistake then. Without it, it is skipped.
+//   WHYLAG_CHROME_FLAGS  switches for Chrome and its relatives, separated by spaces
+//   WHYLAG_BROWSERS      only these, for example "chrome,firefox". One that is missing is a mistake then. Without it, it is skipped.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,9 +17,9 @@ import { openFirefox } from '../../src/cli/firefox.js';
 import { open } from '../../src/cli/main.js';
 import { serve } from './pages.mjs';
 
-const tool = path.join( import.meta.dirname, '../../bin/stutterscope.mjs' ), windows = process.platform === 'win32';
-const asked = process.env.STUTTERSCOPE_BROWSERS, names = ( asked ?? 'chrome,edge,chromium,firefox' ).split( ',' );
-const chromeFlags = ( process.env.STUTTERSCOPE_CHROME_FLAGS ?? '' ).split( ' ' ).filter( Boolean );
+const tool = path.join( import.meta.dirname, '../../bin/whylag.mjs' ), windows = process.platform === 'win32';
+const asked = process.env.WHYLAG_BROWSERS, names = ( asked ?? 'chrome,edge,chromium,firefox' ).split( ',' );
+const chromeFlags = ( process.env.WHYLAG_CHROME_FLAGS ?? '' ).split( ' ' ).filter( Boolean );
 const noScreen = [ 'win32', 'darwin' ].includes( process.platform ) === false && ! process.env.DISPLAY && ! process.env.WAYLAND_DISPLAY;
 
 /** The reason to leave the tests of a browser out, or false. */
@@ -29,7 +29,7 @@ const missing = ( name ) => {
 	let reason = false;
 	try { findBrowser( name ); } catch { reason = `${ name } is not installed`; }
 	if ( name === 'firefox' && noScreen ) reason ||= 'without a screen, Firefox has no WebGL on Linux (use xvfb-run)';
-	if ( reason && asked !== undefined ) throw new Error( `STUTTERSCOPE_BROWSERS names ${ name }, but ${ reason }` );
+	if ( reason && asked !== undefined ) throw new Error( `WHYLAG_BROWSERS names ${ name }, but ${ reason }` );
 	return reason;
 
 };
@@ -90,7 +90,7 @@ async function runOnce( name, args, { during, flags = [], headless = true, env =
 
 			// The shell that cleans up after a killed command (launch.js) is a child too and names the folder. It can be there first.
 
-			const profile = /(?:--profile |--user-data-dir=)(\S*stutterscope-\S+)/, line = ps().find( ( x ) => x.trim().split( /\s+/ )[ 1 ] === String( child.pid ) && profile.test( x ) );
+			const profile = /(?:--profile |--user-data-dir=)(\S*whylag-\S+)/, line = ps().find( ( x ) => x.trim().split( /\s+/ )[ 1 ] === String( child.pid ) && profile.test( x ) );
 			if ( line ) { result.profile = line.match( profile )[ 1 ]; return parseInt( line ); }
 			await sleep( 50 );
 
@@ -212,7 +212,7 @@ for ( const name of names ) {
 		await t.test( 'an old library changes how values become text', async () => plays( await record( '/old-library' ), /old-library$/ ) );
 		await t.test( 'a file from the page does not stay', async () => {
 
-			const home = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope-test-' ) ), file = `stutterscope-test-${ Math.random() }.zip`, isLinux = process.platform === 'linux'; // the others do not ask HOME where the downloads are
+			const home = fs.mkdtempSync( path.join( os.tmpdir(), 'whylag-test-' ) ), file = `whylag-test-${ Math.random() }.zip`, isLinux = process.platform === 'linux'; // the others do not ask HOME where the downloads are
 			folders.add( home );
 			plays( await record( `/saves?${ file }`, { seconds: 2, env: isLinux && name !== 'firefox' ? { HOME: home } : {} } ), /saves/ );
 			const found = fs.readdirSync( home, { recursive: true } ).filter( ( x ) => x.includes( file ) );
@@ -236,7 +236,7 @@ for ( const name of names ) {
 		} );
 		await t.test( 'a file', async () => {
 
-			const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope test ' ) ), file = path.join( folder, 'my game.html' ); // with spaces
+			const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'whylag test ' ) ), file = path.join( folder, 'my game.html' ); // with spaces
 			folders.add( folder );
 			fs.writeFileSync( file, await ( await fetch( `http://${ server.at }/game` ) ).text() );
 			const x = await run( name, [ file, '--seconds', '1', '--json' ] );
@@ -340,7 +340,7 @@ for ( const name of names ) {
 			const x = await record( '/gpu-fails' );
 			tests( x, /fails$/ );
 			assert.equal( x.pages[ 0 ].gpuTest, null );
-			assert.ok( x.pages[ 0 ].notes.includes( 'The GPU test did not work: "stutterscope: not today."' ), x.pages[ 0 ].notes.join( ' ' ) );
+			assert.ok( x.pages[ 0 ].notes.includes( 'The GPU test did not work: "WhyLag: not today."' ), x.pages[ 0 ].notes.join( ' ' ) );
 
 		} );
 		await t.test( 'Ctrl+C during the test', { skip: windows && 'a program cannot send Ctrl+C on Windows' }, async () => {
@@ -486,7 +486,7 @@ test( 'chrome: pages that the browser does not simply open', { skip: missing( 'c
 
 test( 'a certificate that nobody has signed', async ( t ) => {
 
-	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope-test-' ) ), [ key, cert ] = [ 'key', 'cert' ].map( ( x ) => path.join( folder, x ) );
+	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'whylag-test-' ) ), [ key, cert ] = [ 'key', 'cert' ].map( ( x ) => path.join( folder, x ) );
 	const made = spawnSync( 'openssl', [ 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost' ] ).status === 0;
 	const secure = made ? await serve( { create: ( handler ) => https.createServer( { key: fs.readFileSync( key ), cert: fs.readFileSync( cert ) }, handler ) } ) : null;
 	fs.rmSync( folder, { recursive: true } );

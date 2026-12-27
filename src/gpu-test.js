@@ -253,9 +253,9 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 		for ( let i = 0; i < times && ( i === 0 || isLate() === false ); i ++ ) for ( const name of names ) {
 
 			const list = await play( name );
-			if ( stopped ) throw new Error( 'stutterscope: this recorder has been stopped.' );
+			if ( stopped ) throw new Error( 'WhyLag: this recorder has been stopped.' );
 			if ( name === 'noPicture' && ( list.length < 3 || isPossible === false ) ) return; // a game may wait for something that it has drawn
-			if ( list.length < 3 ) throw new Error( 'stutterscope: hardly anything was drawn during the GPU test. The game has to run and be visible.' );
+			if ( list.length < 3 ) throw new Error( 'WhyLag: hardly anything was drawn during the GPU test. The game has to run and be visible.' );
 			steps[ name ].push( list );
 
 		}

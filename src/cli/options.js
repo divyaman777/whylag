@@ -11,9 +11,9 @@ export class Problem extends Error {
 
 }
 
-export const HELP = `stutterscope says why a WebGL or WebGPU game stutters.
+export const HELP = `WhyLag says why a WebGL or WebGPU game stutters.
 
-  stutterscope <address or file> [options]
+  whylag <address or file> [options]
 
 It opens the game in a new window of a browser on this computer, with an empty
 profile. Play the game, then read the answer here. If the GPU may be the limit, a
@@ -29,8 +29,8 @@ test of a few seconds at the end finds out what keeps it busy.
   --help, --version
 
 Examples
-  stutterscope localhost:5173
-  stutterscope https://example.com/game --skip 10 --browser firefox
+  whylag localhost:5173
+  whylag https://example.com/game --skip 10 --browser firefox
 
 Ctrl+C ends the recording early and prints the answer. A second Ctrl+C quits.
 
@@ -50,7 +50,7 @@ const NEEDS = { seconds: 'a number from 1 to 600', skip: 'a number from 0 to 600
 export function parse( args ) {
 
 	const { values, positionals, tokens } = parseArgs( { args, options: OPTIONS, allowPositionals: true, strict: false, tokens: true } );
-	const wrong = ( message ) => { throw new Problem( `${ message } See stutterscope --help.`, 2 ); };
+	const wrong = ( message ) => { throw new Problem( `${ message } See whylag --help.`, 2 ); };
 	const asks = ( ...spellings ) => tokens.some( ( { kind, index } ) => kind === 'option' && spellings.includes( args[ index ] ) );
 	const options = { address: positionals[ 0 ], seconds: 30, skip: 0, browser: undefined, flags: values[ 'browser-flag' ] ?? [], json: values.json === true, headless: values.headless === true,
 		sandbox: values[ 'no-sandbox' ] === undefined, help: asks( '-h', '--help' ), version: asks( '-v', '--version' ) };
@@ -89,7 +89,7 @@ export function parse( args ) {
 
 	}
 
-	if ( positionals.length === 0 ) wrong( 'Which game? Give its address, for example: stutterscope localhost:5173.' );
+	if ( positionals.length === 0 ) wrong( 'Which game? Give its address, for example: whylag localhost:5173.' );
 	if ( positionals.length > 1 ) wrong( `Only one address, please. "${ positionals[ 0 ] }" and "${ positionals[ 1 ] }" were given. A path with spaces needs quotes.` );
 	return options;
 

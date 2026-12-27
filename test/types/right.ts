@@ -1,7 +1,7 @@
 // Every use in this file is right, so it must compile without an error. It is only checked, never run.
-import { diagnose, paceFrames, showPanel } from 'stutterscope';
-import type { Cause, CauseShare, DiagnoseOptions, Frame, GpuTest, Pacing, Panel, PanelOptions, Report, Scope } from 'stutterscope';
-import type {} from 'stutterscope/console';
+import { diagnose, paceFrames, showPanel } from 'whylag';
+import type { Cause, CauseShare, DiagnoseOptions, Frame, GpuTest, Pacing, Panel, PanelOptions, Report, Scope } from 'whylag';
+import type {} from 'whylag/console';
 
 // The compiler accepts this only if both types are exactly the same. `any` is not the same as anything else.
 
@@ -112,11 +112,11 @@ pacing.stop();
 
 // The version for the browser console is a plain script that uses global names.
 
-globalThis.stutterscopeOptions = { panel: false, slow: 35 };
-globalThis.stutterscopeOptions = { seconds: 10 };
-globalThis.stutterscopeOptions = undefined;
-same<typeof stutterscope.scope, Scope>( true );
-stutterscope.diagnose().report();
-stutterscope.showPanel().close();
-stutterscope.paceFrames().stop();
-stutterscope.close?.();
+globalThis.whylagOptions = { panel: false, slow: 35 };
+globalThis.whylagOptions = { seconds: 10 };
+globalThis.whylagOptions = undefined;
+same<typeof whylag.scope, Scope>( true );
+whylag.diagnose().report();
+whylag.showPanel().close();
+whylag.paceFrames().stop();
+whylag.close?.();

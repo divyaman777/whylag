@@ -96,7 +96,7 @@ export function findBrowser( wanted, computer = {} ) {
 	}
 
 	const name = basename( basename( own, '.app' ), '.exe' );
-	if ( /^safari$/i.test( name ) ) throw new Problem( 'Safari cannot be started by this tool. Open the game in Safari and paste the console version of stutterscope there.', 2 );
+	if ( /^safari$/i.test( name ) ) throw new Problem( 'Safari cannot be started by this tool. Open the game in Safari and paste the console version of WhyLag there.', 2 );
 
 	const program = /[\\/]/.test( own ) ? ( /\.app[\\/]*$/.test( own ) ? inApp( own ) : [ own ].find( exists ) ) : inPath( own );
 

@@ -11,7 +11,7 @@ import { describe } from './explain.js';
 export function showPanel( { seconds = 20, ...options } = {} ) {
 
 	const scope = diagnose( options ), box = document.createElement( 'section' ), output = document.createElement( 'div' ), aborter = new AbortController(), { signal } = aborter;
-	box.setAttribute( 'aria-label', 'stutterscope' );
+	box.setAttribute( 'aria-label', 'WhyLag' );
 	box.style.cssText = 'position:fixed;inset:auto auto 8px 8px;z-index:2147483647;margin:0;max-width:min(560px,calc(100vw - 40px));max-height:calc(100vh - 40px);overflow:auto;box-sizing:border-box;padding:10px 12px;border:0;border-radius:6px;background:#111d;color:#fff;font:13px/1.45 system-ui,sans-serif;white-space:pre-wrap;text-align:left';
 	box.append( output );
 

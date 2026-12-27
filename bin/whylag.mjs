@@ -2,7 +2,7 @@
 // Old versions of Node cannot even read the real program. They get a plain sentence here.
 if ( Number( process.versions.node.split( '.' )[ 0 ] ) < 22 ) {
 
-	console.error( `stutterscope needs Node.js 22 or newer, this is ${ process.version }.` );
+	console.error( `WhyLag needs Node.js 22 or newer, this is ${ process.version }.` );
 	process.exit( 2 );
 
 }

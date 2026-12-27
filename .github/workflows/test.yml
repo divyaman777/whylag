@@ -50,7 +50,7 @@ jobs:
         if: matrix.node == 24
         run: ${{ matrix.screen }} node test/run.mjs chrome details.html "unnoticed.html${{ matrix.webgpu }}" --hidden
         env:
-          STUTTERSCOPE_CHROME_FLAGS: ${{ matrix.flags }}
+          WHYLAG_CHROME_FLAGS: ${{ matrix.flags }}
       - name: The library in Firefox
         if: matrix.node == 24 && !cancelled()
         run: ${{ matrix.screen }} node test/run.mjs firefox details.html unnoticed.html --hidden
@@ -61,4 +61,4 @@ jobs:
         if: matrix.node == 24 && !cancelled()
         run: ${{ matrix.screen }} npm run test:cli
         env:
-          STUTTERSCOPE_BROWSERS: ${{ matrix.browsers }}
+          WHYLAG_BROWSERS: ${{ matrix.browsers }}

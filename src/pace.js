@@ -1,7 +1,7 @@
 /**
  * paceFrames() - keeps the GPU queue short, so that the game reacts quickly and does not freeze in bursts when the GPU is too slow.
  *
- *   import { paceFrames } from 'stutterscope';
+ *   import { paceFrames } from 'whylag';
  *   const pacing = paceFrames();   // before the game starts its loop
  *
  * Browsers let a page prepare new frames while many older ones still wait for the GPU. The player then sees an old picture. This function

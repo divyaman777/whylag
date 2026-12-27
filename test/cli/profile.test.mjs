@@ -14,10 +14,10 @@ const inChrome = ( ...parts ) => {
 
 	// Script 7 is the game, 8 the recorder. Chrome does not name the file of a function that it has built into its caller, as with number 14.
 
-	const files = { 7: main, 8: 'stutterscope' };
+	const files = { 7: main, 8: 'whylag' };
 	const node = ( id, functionName, children, line = - 1, scriptId = line < 0 ? '0' : '7', url = files[ scriptId ] ?? '' ) => ( { id, callFrame: { functionName, scriptId, url, lineNumber: line, columnNumber: line < 0 ? - 1 : 4 }, children } );
 	const nodes = [ node( 1, '(root)', [ 2, 7, 8, 9, 10, 12 ] ), node( 2, 'frame', [ 3, 4 ], 0 ), node( 3, 'update', undefined, 9 ), node( 4, 'draw', [ 5, 14 ], 19 ), node( 5, '', [ 6 ], 99, '8' ), node( 6, 'drawArrays' ),
-		node( 7, '(garbage collector)' ), node( 8, '(idle)' ), node( 9, '(program)' ), node( 10, 'stutterscopeClock', [ 11 ], 3, '8' ), node( 11, 'now' ), node( 12, 'onmessage', [ 13 ], 99, '8' ), node( 13, 'getSyncParameter' ), node( 14, '', undefined, 99, '8', '' ) ];
+		node( 7, '(garbage collector)' ), node( 8, '(idle)' ), node( 9, '(program)' ), node( 10, 'whylagClock', [ 11 ], 3, '8' ), node( 11, 'now' ), node( 12, 'onmessage', [ 13 ], 99, '8' ), node( 13, 'getSyncParameter' ), node( 14, '', undefined, 99, '8', '' ) ];
 	const ids = { frame: 2, update: 3, draw: 4, recorder: 5, native: 6, gc: 7, idle: 8, browser: 9, clock: 10, now: 11, check: 13, inside: 14 };
 	const samples = program( ...parts ).flatMap( ( [ name, ms ] ) => Array( ms ).fill( ids[ name ] ) );
 	return fromChrome( { nodes, startTime: 5e6 - 1000, samples, timeDeltas: samples.map( () => 1000 ) } );
@@ -26,7 +26,7 @@ const inChrome = ( ...parts ) => {
 
 const inFirefox = ( ...parts ) => {
 
-	const stringTable = [ '(root)', `frame (${ main }:1:5)[9]`, `update (${ main }:10:5)[9]`, `draw (${ main }:20:5)[9]`, `apply (${ main }:100:5)[8]`, 'WebGL2RenderingContext.drawArrays', 'Minor GC', 'PollWrapper', 'RefreshDriver tick', `stutterscopeClock (${ main }:4:5)[8]`,
+	const stringTable = [ '(root)', `frame (${ main }:1:5)[9]`, `update (${ main }:10:5)[9]`, `draw (${ main }:20:5)[9]`, `apply (${ main }:100:5)[8]`, 'WebGL2RenderingContext.drawArrays', 'Minor GC', 'PollWrapper', 'RefreshDriver tick', `whylagClock (${ main }:4:5)[8]`,
 		'Performance.now', `${ main }:200:1[8]`, 'WebGL2RenderingContext.getSyncParameter', '0x7013837bb79d' ];
 	const category = [ 1, 2, 2, 2, 2, 3, 4, 0, 1, 2, 3, 2, 3, null ];
 	const stacks = [ [ null, 0 ], [ 0, 1 ], [ 1, 2 ], [ 1, 3 ], [ 3, 4 ], [ 4, 5 ], [ 2, 6 ], [ 0, 7 ], [ 0, 8 ], [ 0, 9 ], [ 9, 10 ], [ 0, 11 ], [ 11, 12 ], [ 2, 13 ], [ 7, 13 ] ];
@@ -106,7 +106,7 @@ test( 'the list in words', () => {
 test( 'a function in WebAssembly has the same name and place in both browsers', () => {
 
 	const [ chrome ] = fromChrome( { nodes: [ { id: 1, callFrame: { functionName: 'Physics::FindPaths(int)', scriptId: '9', url: 'http://game/game.wasm', lineNumber: 0, columnNumber: 36 } } ], startTime: 0, samples: [], timeDeltas: [] } ).calls;
-	const [ firefox ] = fromFirefox( { meta: { categories: [] }, processes: [ { threads: [ { stringTable: [ 'Physics::FindPaths(int) (http://game/game.wasm:36)', 'stutterscopeClock' ], stackTable: { schema: { prefix: 0, frame: 1 }, data: [ [ null, 0 ] ] },
+	const [ firefox ] = fromFirefox( { meta: { categories: [] }, processes: [ { threads: [ { stringTable: [ 'Physics::FindPaths(int) (http://game/game.wasm:36)', 'whylagClock' ], stackTable: { schema: { prefix: 0, frame: 1 }, data: [ [ null, 0 ] ] },
 		frameTable: { schema: { location: 0, category: 1 }, data: [ [ 0, 0 ] ] }, samples: { schema: { stack: 0, time: 1 }, data: [] } } ] } ] } ).calls;
 	assert.deepEqual( firefox, { name: 'Physics::FindPaths(int)', file: 'http://game/game.wasm', line: 1, column: 37, parent: - 1, kind: 'page' } );
 	assert.deepEqual( chrome, firefox );

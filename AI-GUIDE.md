@@ -7,7 +7,7 @@ Copy this file into your project, or add its content to `CLAUDE.md`, `AGENTS.md`
 1. Run this while the game is being played, in a visible window, on a computer with a graphics chip:
 
    ```
-   npx --allow-git=root github:divyaman777/stutterscope <address> --skip 10 --seconds 30 --json > before.json
+   npx --allow-git=root github:divyaman777/whylag <address> --skip 10 --seconds 30 --json > before.json
    ```
 
    `--skip` leaves out the loading screen. Add `--browser firefox` for a second measurement: some problems exist only there. Exit code 0 means that there is an answer, 1 that there is none or that it is incomplete, 2 that an option is wrong or no browser was found. The reason is on stderr.
@@ -47,13 +47,13 @@ Do not promise the user the gain in `share`. If the page and the GPU need nearly
 
 If `main` is `script` and the game has 3000 draw calls or more, look at `gpuTest` as well: a slow GPU can hide behind a busy page.
 
-To control the game yourself, add `dist/stutterscope.js` before the page's own scripts (for example with Playwright's `addInitScript`), set `globalThis.stutterscopeOptions = { panel: false }` first, play, and read `stutterscope.scope.report()`.
+To control the game yourself, add `dist/whylag.js` before the page's own scripts (for example with Playwright's `addInitScript`), set `globalThis.whylagOptions = { panel: false }` first, play, and read `whylag.scope.report()`.
 
 If `gpu` in the report names a software renderer (SwiftShader, llvmpipe), its numbers say nothing about real players.
 
 ## Rules while writing the game
 
-- Keep the loading screen until every shader the game needs has been built **and drawn once**. This includes shadows, effects, and objects that appear later. For three.js, `warmUp()` from `stutterscope/three-warmup` does this.
+- Keep the loading screen until every shader the game needs has been built **and drawn once**. This includes shadows, effects, and objects that appear later. For three.js, `warmUp()` from `whylag/three-warmup` does this.
 - Do not add or remove lights, or switch fog, shadows or tone mapping during play. In three.js this builds new shaders. Set a light's `intensity` to 0 instead.
 - Share materials and geometries. Do not create them in the game loop.
 - Do not create textures from canvases or images in the game loop.

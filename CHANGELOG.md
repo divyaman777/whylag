@@ -4,6 +4,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic V
 
 ## [1.0.0] - 2026-12-28
 
+The project was called stutterscope before. Version 0.1.0 still has that name.
+
 **Version 0.1.0 gave wrong answers in the cases listed under "Fixed", although its tests were green.** If you have used it, measure again.
 
 ### Added
@@ -14,7 +16,7 @@ Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic V
 - `warmUp()` works with `WebGLRenderer` too, tested with three.js 0.188 and r128, and was tested with WebGPU. In 0.1.0 it was only for `WebGPURenderer`, and only tested with WebGL 2.
 - Works in workers with an OffscreenCanvas, and with Angular (zone.js).
 - The report counts draw calls, objects and vertices, and says so when pictures pile up in front of the GPU.
-- Types for TypeScript and for the suggestions of editors, also for the console version (`stutterscope/console`).
+- Types for TypeScript and for the suggestions of editors, also for the console version (`whylag/console`).
 
 ### Changed
 
@@ -39,7 +41,7 @@ Other mistakes of 0.1.0:
 
 - **`paceFrames()` made WebGPU games slower.** In Firefox 162, code that waits in the same way brought a game from 52 to 19 pictures per second.
 - `paceFrames()` did nothing for async game loops, and `maxFrames: 0` stopped the game for ever.
-- Bundlers left out `import 'stutterscope/console'`.
+- Bundlers left out `import 'whylag/console'`.
 
 ### How the last changes were tested
 

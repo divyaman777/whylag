@@ -1,15 +1,15 @@
 {
-  "name": "stutterscope",
+  "name": "whylag",
   "version": "1.0.0",
   "description": "Finds out why a WebGL or WebGPU game stutters: names the cause, says how much it costs, and what to do.",
   "license": "MIT",
   "author": "divyaman777",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/divyaman777/stutterscope.git"
+    "url": "git+https://github.com/divyaman777/whylag.git"
   },
-  "homepage": "https://github.com/divyaman777/stutterscope#readme",
-  "bugs": "https://github.com/divyaman777/stutterscope/issues",
+  "homepage": "https://github.com/divyaman777/whylag#readme",
+  "bugs": "https://github.com/divyaman777/whylag/issues",
   "type": "module",
   "main": "./src/index.js",
   "types": "./types/index.d.ts",
@@ -24,17 +24,17 @@
     },
     "./console": {
       "types": "./types/console.d.ts",
-      "default": "./dist/stutterscope.js"
+      "default": "./dist/whylag.js"
     }
   },
   "bin": {
-    "stutterscope": "bin/stutterscope.mjs"
+    "whylag": "bin/whylag.mjs"
   },
   "files": [
     "src",
     "types",
     "dist",
-    "bin/stutterscope.mjs",
+    "bin/whylag.mjs",
     "AI-GUIDE.md"
   ],
   "scripts": {
@@ -65,7 +65,7 @@
     "node": ">=22"
   },
   "sideEffects": [
-    "./dist/stutterscope.js"
+    "./dist/whylag.js"
   ],
   "devDependencies": {
     "three": "0.188.0",

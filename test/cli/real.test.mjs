@@ -94,11 +94,20 @@ async function runOnce( name, args, { during, flags = [], headless = true, env =
 	result.code = await end;
 	await work;
 
-	assert.deepEqual( fs.readdirSync( folder ), [], 'a folder was left' );
+	const left = () => [ ...fs.readdirSync( folder ), ...[ result.profile ].filter( ( x ) => x && fs.existsSync( x ) ), ...ps().filter( ( x ) => x.includes( result.profile ?? folder ) ) ];
+
+	// If the command itself was killed, others clean up, and that takes a moment. On Windows, the folder stays. It can be deleted once the browser has ended.
+
+	for ( let i = 0; i < 200 && result.code === null && left().length > 0; i ++ ) {
+
+		await sleep( 100 );
+		if ( windows ) try { for ( const file of left() ) fs.rmSync( path.join( folder, file ), { recursive: true } ); } catch { /* it still runs */ }
+
+	}
+
+	assert.deepEqual( left(), [], 'a folder or a program was left' );
 	fs.rmdirSync( folder );
 	folders.delete( folder );
-	if ( result.profile ) assert.equal( fs.existsSync( result.profile ), false, 'the profile was left' );
-	assert.deepEqual( ps().filter( ( x ) => x.includes( result.profile ?? folder ) ), [], 'a program was left' );
 	assert.doesNotMatch( result.err, /\n\s+at |UnhandledPromise/, 'no stack traces' );
 	if ( args.includes( '--json' ) && result.code === 0 ) result.pages = JSON.parse( result.out );
 	return result;
@@ -295,8 +304,20 @@ for ( const name of names ) {
 			assert.match( x.pages[ 0 ].notes.join(), /Stopped after \d seconds?\./ );
 
 		} );
-		await t.test( 'Ctrl+C twice quits', posix, async () => fails( await record( '/game', { seconds: 60, during: async ( { child, says } ) => { await says( /Recording/ ); child.kill( 'SIGINT' ); await sleep( 250 ); child.kill( 'SIGINT' ); await sleep( 250 ); child.kill( 'SIGINT' ); } } ), /./, 130 ) );
+		await t.test( 'Ctrl+C twice quits', posix, async () => {
+
+			// After the first one, the command waits 3 s for the last look at a page that hangs
+
+			fails( await record( '/loop', { seconds: 60, during: async ( { child, says } ) => { await says( /Recording/ ); await sleep( 2500 ); child.kill( 'SIGINT' ); await sleep( 400 ); child.kill( 'SIGINT' ); } } ), /./, 130 );
+
+		} );
 		await t.test( 'Ctrl+C before the page is open', posix, async () => fails( await run( name, [ `${ server.at }/never` ], { during: async ( { child } ) => { await sleep( 300 ); child.kill( 'SIGINT' ); } } ), /Stopped before there was an answer/, 130 ) );
+		await t.test( 'the command itself is killed', async () => {
+
+			const x = await record( '/game', { seconds: 60, during: async ( { child, says } ) => { await says( /Recording/ ); await sleep( 500 ); child.kill( 'SIGKILL' ); } } );
+			assert.deepEqual( [ x.code, x.out ], [ null, '' ] );
+
+		} );
 		await t.test( 'the page crashes', posix, async () => {
 
 			const x = await record( '/game', { seconds: 60, during: async ( { says, pid } ) => { await says( /Recording/ ); await sleep( 1700 ); for ( const page of pagesOf( pid ) ) process.kill( page, 'SIGKILL' ); } } );

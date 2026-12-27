@@ -10,7 +10,7 @@ import { talk } from '../../src/cli/talk.js';
 
 const node = { name: 'Test browser', program: process.execPath }, windows = process.platform === 'win32';
 const lives = ( pid ) => { try { process.kill( pid, 0 ); return true; } catch { return false; } };
-const soon = async ( check ) => { for ( let i = 0; i < 100; i ++ ) { if ( check() ) return true; await sleep( 50 ); } return false; };
+const soon = async ( check ) => { for ( let i = 0; i < 400; i ++ ) { if ( check() ) return true; await sleep( 50 ); } return false; };
 const run = ( code, more = {} ) => launch( node, { args: ( profile ) => [ '-e', code, profile ], ...more } );
 
 test( 'the profile is new and empty, and both are gone afterwards', async () => {
@@ -78,7 +78,7 @@ test( 'a program that ends too early or cannot start gives the reason', async ()
 
 test( 'whatever ends this program, the browser ends with it', async () => {
 
-	const ways = { 'an error': 'throw new Error( "x" );', 'the normal end': 'setTimeout( () => process.exit( 0 ), 50 );' };
+	const ways = { 'an error': 'throw new Error( "x" );', 'the normal end': 'setTimeout( () => process.exit( 0 ), 50 );', 'a kill': 'process.kill( process.pid, "SIGKILL" );' };
 
 	for ( const [ way, code ] of Object.entries( ways ) ) {
 
@@ -87,8 +87,11 @@ test( 'whatever ends this program, the browser ends with it', async () => {
 			console.log( JSON.stringify( [ x.child.pid, x.profile ] ) ); ${ code }`;
 		const { stdout } = spawnSync( process.execPath, [ '--input-type=module', '-e', lines ], { encoding: 'utf8' } );
 		const [ pid, profile ] = JSON.parse( stdout );
-		assert.equal( fs.existsSync( profile ), false, way );
-		assert.ok( await soon( () => lives( pid ) === false ), way );
+		const killed = way === 'a kill'; // then others clean up, and that takes a moment. On Windows, nobody deletes the folder
+		if ( killed === false ) assert.equal( fs.existsSync( profile ), false, way );
+		assert.ok( await soon( () => lives( pid ) === false ), `${ way }: the browser goes on` );
+		if ( killed && windows ) fs.rmSync( profile, { recursive: true, maxRetries: 10 } );
+		assert.ok( await soon( () => fs.existsSync( profile ) === false ), `${ way }: the folder stays` );
 
 	}
 

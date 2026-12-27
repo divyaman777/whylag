@@ -27,6 +27,13 @@ export function launch( { name, program }, { args, env = () => ( {} ), pipes = [
 	const profile = fs.mkdtempSync( path.join( home( program ), 'stutterscope-' ) );
 	const child = spawn( program, args( profile ), { stdio: [ 'ignore', 'ignore', 'pipe', ...pipes ], env: { ...process.env, ...env( profile ) }, detached: WINDOWS === false } ); // a group of its own: Ctrl+C must not reach the browser
 
+	// If this tool itself is killed, by somebody's time limit for example, it cannot clean up any more. Chrome notices that and ends. Firefox would
+	// go on forever, and without a window nobody would see it. So a small shell waits for the end of this tool. On Windows, a program ends with
+	// the one that has started it (libuv, src/win/process.c, and Firefox, LauncherProcessWin.cpp). There only the folder stays.
+
+	const guard = WINDOWS || child.pid === undefined ? null
+		: spawn( 'sh', [ '-c', 'read -r x; sleep 3; kill -9 "-$1"; rm -rf "$2"', 'sh', child.pid, profile ], { stdio: [ 'pipe', 'ignore', 'ignore' ], detached: true } ).on( 'error', () => {} );
+
 	let output = '';
 	child.stderr?.setEncoding( 'utf8' ).on( 'data', ( text ) => { output = ( output + text ).slice( - 4096 ); } );
 
@@ -41,6 +48,7 @@ export function launch( { name, program }, { args, env = () => ( {} ), pipes = [
 
 		if ( child.pid === undefined ) return;
 		if ( WINDOWS ) { spawnSync( 'taskkill', [ '/pid', child.pid, '/T', '/F' ] ); return; }
+		guard.kill( 'SIGKILL' );
 		try { process.kill( - child.pid, 'SIGKILL' ); } catch { /* it has ended already */ }
 
 		// Some helpers leave the group. They still have the profile in their command line.

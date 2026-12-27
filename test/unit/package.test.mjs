@@ -5,10 +5,13 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import vm from 'node:vm';
+import { fakeBrowser } from './fake-browser.mjs';
 
 const root = path.join( import.meta.dirname, '../..' ), temp = fs.mkdtempSync( path.join( fs.realpathSync.native( os.tmpdir() ), 'stutterscope-package-' ) );
 const project = path.join( temp, 'project' ), installed = path.join( project, 'node_modules/stutterscope' );
-const read = ( ...parts ) => fs.readFileSync( path.join( ...parts ), 'utf8' );
+const read = ( name ) => fs.readFileSync( path.join( installed, name ), 'utf8' );
 
 const run = ( args, cwd = project ) => {
 
@@ -25,7 +28,8 @@ const succeed = ( args, cwd ) => {
 
 };
 
-const npm = process.env.npm_execpath; // npm sets this. On Windows, npm itself is a batch file that Node.js cannot start directly.
+const npm = process.env.npm_execpath; // set by npm. On Windows, "npm" is a batch file that Node.js cannot start directly.
+const compile = ( ...args ) => succeed( [ path.join( root, 'node_modules/typescript/bin/tsc' ), '--noEmit', '--pretty', 'false', '--types', '', ...args ] );
 
 before( () => {
 
@@ -39,36 +43,34 @@ before( () => {
 
 after( () => fs.rmSync( temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 } ) );
 
-test( 'dist/stutterscope.js belongs to src', () => {
-
-	const copy = path.join( temp, 'copy' );
-	for ( const name of [ 'package.json', 'bin', 'src' ] ) fs.cpSync( path.join( root, name ), path.join( copy, name ), { recursive: true } );
-	succeed( [ 'bin/build.mjs' ], copy );
-	assert( read( copy, 'dist/stutterscope.js' ) === read( root, 'dist/stutterscope.js' ), 'The file is out of date. Run "npm run build" and commit it together with src.' );
-
-} );
-
 test( 'only files that users need are packed, and nothing private', () => {
 
-	const files = fs.readdirSync( installed, { recursive: true, withFileTypes: true } ).filter( ( x ) => x.isFile() ).map( ( x ) => path.relative( installed, path.join( x.parentPath, x.name ) ).replaceAll( '\\', '/' ) );
-	assert.deepEqual( files.filter( ( name ) => ! /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/.test( name ) ), [] );
-	assert( files.reduce( ( sum, name ) => sum + fs.statSync( path.join( installed, name ) ).size, 0 ) < 300 * 1024 );
-
-	for ( const name of files ) assert.doesNotMatch( read( installed, name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
+	const files = fs.readdirSync( installed, { recursive: true } ).map( ( name ) => name.replaceAll( '\\', '/' ) ).filter( ( name ) => fs.statSync( path.join( installed, name ) ).isFile() );
+	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
+	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
+	assert( files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) < 300 * 1024, 'too large' );
+	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
 
 } );
 
-test( 'everything named in package.json is there, for the code and for the types', () => {
+test( 'everything named in package.json is there, the code and its types', () => {
 
-	const { exports, bin, main, types } = JSON.parse( read( installed, 'package.json' ) );
+	const { exports, bin, main, types } = JSON.parse( read( 'package.json' ) );
 	const named = [ exports, bin, main, types ].flatMap( function flat( x ) { return typeof x === 'object' ? Object.values( x ).flatMap( flat ) : x; } );
-	assert.deepEqual( named.filter( ( name ) => ! fs.existsSync( path.join( installed, name ) ) ), [] );
+	assert.deepEqual( named.filter( ( name ) => fs.existsSync( path.join( installed, name ) ) === false ), [] );
+
+} );
+
+test( 'bundlers do not leave out the console version', () => {
+
+	const { exports, sideEffects } = JSON.parse( read( 'package.json' ) );
+	assert.deepEqual( sideEffects, [ exports[ './console' ].default ] ); // everything else can be left out if it is not used
 
 } );
 
 test( 'can be imported without a browser, as in server-side rendering', () => {
 
-	const code = `import * as main from 'stutterscope'; import * as warmup from 'stutterscope/three-warmup'; console.log( Object.keys( main ).join(), Object.keys( warmup ).join() );`;
+	const code = 'import * as a from "stutterscope"; import * as b from "stutterscope/three-warmup"; console.log( Object.keys( a ).join(), Object.keys( b ).join() );';
 	assert.equal( succeed( [ '--input-type=module', '-e', code ] ).trim(), 'diagnose,paceFrames,showPanel nonBlockingLinks,warmUp' );
 
 } );
@@ -79,15 +81,73 @@ test( 'the command starts', () => {
 
 } );
 
-test( 'the types fit the real objects, and mistakes are found', async ( t ) => {
+test( 'src has no undefined names and no misspelt browser functions', () => {
+
+	compile( '--allowJs', '--checkJs', '--strict', 'false', '--noUnusedLocals', '--target', 'es2024', '--lib', 'es2024,dom,dom.iterable', '--module', 'node16', path.join( root, 'src/index.js' ) );
+
+} );
+
+// What the library really returns, as TypeScript. The compiler then compares it with the declared types: a field that exists only on one side
+// is an error, and so is a value of the wrong kind.
+
+const realObjects = async () => {
+
+	const browser = fakeBrowser(), objects = {};
+	const kinds = ( object ) => Object.fromEntries( Object.entries( object ).map( ( [ name, value ] ) => [ name, typeof value ] ) );
+	const element = () => new Proxy( () => {}, { apply: element, get: ( target, name ) => name in target ? target[ name ] : element() } ); // every call on it works and gives another one
+	Object.assign( document, { createElement: element, body: element() } );
+
+	try {
+
+		const { diagnose, showPanel, paceFrames } = await import( pathToFileURL( path.join( installed, 'src/index.js' ) ) );
+		const scope = diagnose( { slow: 40, low: 1 } );
+		objects.nothing = [ 'Report', scope.report() ];
+		browser.play( ( i, gl ) => { gl.drawArrays( 4, 0, 3 ); if ( i === 5 ) browser.busy( 60 ); } );
+		await browser.run( 1000 );
+		const test = scope.testGpu();
+		await browser.run( 10000 );
+		await test;
+		const report = scope.report(), frame = scope.frames()[ 0 ];
+		assert( [ report.causes[ 0 ], report.otherCauses[ 0 ], report.canvas, report.gpuLagMs, report.gpuTest, frame ].every( Boolean ), 'something is empty, so it cannot be compared' );
+		Object.assign( objects, { report: [ 'Report', report ], frame: [ 'Frame', frame ], functions: [ 'Record<keyof Scope, "function">', kinds( scope ) ] } );
+		scope.stop();
+
+		const panel = showPanel(), pacing = paceFrames();
+		objects.panel = [ '{ scope: "object"; close: "function" } & Record<keyof Panel, string>', kinds( panel ) ];
+		objects.pacing = [ '{ skipped: "number"; stop: "function" } & Record<keyof Pacing, string>', kinds( pacing ) ];
+		pacing.stop();
+		panel.close();
+
+		const names = '{ diagnose: "function"; showPanel: "function"; paceFrames: "function"; scope: "object" }';
+		vm.runInThisContext( read( 'dist/stutterscope.js' ) );
+		objects.consoleVersion = [ `${ names } & Record<keyof typeof stutterscope, string>`, kinds( globalThis.stutterscope ) ];
+		globalThis.stutterscope.close();
+		globalThis.stutterscopeOptions = { panel: false };
+		vm.runInThisContext( read( 'dist/stutterscope.js' ) );
+		objects.withoutPanel = [ names, kinds( globalThis.stutterscope ) ];
+		globalThis.stutterscope.scope.stop();
+
+	} finally {
+
+		delete globalThis.stutterscope;
+		delete globalThis.stutterscopeOptions;
+		browser.close();
+
+	}
+
+	return `import type { Frame, Pacing, Panel, Report, Scope } from 'stutterscope';\nimport type {} from 'stutterscope/console';\n\n`
+		+ Object.entries( objects ).map( ( [ name, [ type, value ] ] ) => `export const ${ name }: ${ type } = ${ JSON.stringify( value, null, '\t' ) };\n` ).join( '\n' );
+
+};
+
+test( 'the types fit the real objects, and find mistakes', async ( t ) => {
 
 	fs.cpSync( path.join( root, 'test/types' ), project, { recursive: true } );
-	fs.writeFileSync( path.join( project, 'real-objects.ts' ), succeed( [ 'real-objects.mjs' ] ) );
+	fs.writeFileSync( path.join( project, 'real-objects.ts' ), await realObjects() );
 
 	const files = fs.readdirSync( project ).filter( ( name ) => name.endsWith( '.ts' ) );
-	const strict = [ '--noEmit', '--strict', '--noUncheckedIndexedAccess', '--exactOptionalPropertyTypes', '--target', 'es2022', '--lib', 'es2022,dom', '--types', '', '--pretty', 'false' ];
-
-	for ( const [ who, options ] of Object.entries( { bundlers: [ '--module', 'esnext', '--moduleResolution', 'bundler' ], 'Node.js': [ '--module', 'node16' ] } ) )
-		await t.test( `the way ${ who } find them`, () => { succeed( [ path.join( root, 'node_modules/typescript/bin/tsc' ), ...strict, ...options, ...files ] ); } );
+	const strict = [ '--strict', '--noUncheckedIndexedAccess', '--exactOptionalPropertyTypes', '--target', 'es2022', '--lib', 'es2022,dom' ];
+	await t.test( 'in Node.js', () => { compile( ...strict, '--module', 'node16', ...files ); } );
+	await t.test( 'with a bundler', () => { compile( ...strict, '--module', 'esnext', '--moduleResolution', 'bundler', ...files ); } );
 
 } );

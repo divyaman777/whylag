@@ -1,0 +1,47 @@
+# The runners have no graphics chip. So nothing here measures time: those tests need a real computer, see CONTRIBUTING.md.
+name: test
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md' ]
+  pull_request:
+    paths-ignore: [ '**.md' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.system }}, Node ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ ubuntu-26.04, windows-2025 ]
+        node: [ 22, 24 ]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+      # Real browsers once per system. Chrome draws without a graphics chip only if it is told to, on Windows it does so by itself.
+      - name: Tests with Chrome, Edge and Firefox (Linux)
+        if: matrix.node == 24 && runner.os == 'Linux'
+        run: xvfb-run --auto-servernum npm run test:cli
+        env:
+          STUTTERSCOPE_CHROME_FLAGS: --enable-unsafe-swiftshader
+      - name: Tests with Chrome, Edge and Firefox (Windows)
+        if: matrix.node == 24 && runner.os == 'Windows'
+        run: npm run test:cli

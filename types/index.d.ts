@@ -18,10 +18,12 @@ export type Cause = 'shader' | 'building' | 'pipeline' | 'read' | 'upload' | 'sc
 /** One cause and how much time it took. */
 export interface CauseShare {
 	cause: Cause;
-	/** Its part of the time, from 0 to 1. */
+	/** How much shorter these frames would be without this cause, from 0 to 1. The shares do not add up to 1. */
 	share: number;
 	/** Its time in milliseconds, all frames together. */
 	ms: number;
+	/** The browser functions that took this time: name and milliseconds. */
+	calls: Record<string, number>;
 	/** Number of frames in which it was the largest cause. */
 	frames: number;
 	/** The cause in plain words. */
@@ -75,6 +77,8 @@ export interface Report {
 	vertices: number;
 	/** How long the GPU needed to finish a frame it had been given, middle value. `null` if the browser cannot tell. */
 	gpuLagMs: number | null;
+	/** Pictures the GPU has finished per second. `null` if the browser cannot tell. */
+	gpuFrames: number | null;
 	/** `false`: nothing was drawn, or the browser cannot tell when the GPU has finished (WebGL 1). */
 	gpuMeasured: boolean;
 	/** Name of the graphics chip. Empty if unknown. */

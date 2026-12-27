@@ -60,7 +60,9 @@
   "engines": {
     "node": ">=22"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/stutterscope.js"
+  ],
   "devDependencies": {
     "three": "0.188.0",
     "three-r128": "npm:three@0.128.0",

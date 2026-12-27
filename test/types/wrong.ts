@@ -3,7 +3,7 @@ import { diagnose, paceFrames, showPanel } from 'stutterscope';
 import type { Report } from 'stutterscope';
 import type {} from 'stutterscope/console';
 
-const scope = diagnose(), report = scope.report(), frame = scope.frames()[ 0 ]!;
+const scope = diagnose(), report = scope.report(), frame = scope.frames()[ 0 ]!, cause = report.causes[ 0 ]!;
 
 // @ts-expect-error - there is no such option
 diagnose( { slwo: 50 } );
@@ -34,12 +34,16 @@ console.log( report.canvas[ 0 ] );
 console.log( report.canvas?.[ 2 ] );
 // @ts-expect-error - null if the browser cannot tell
 report.gpuLagMs.toFixed();
+// @ts-expect-error - null if the browser cannot tell
+report.gpuFrames.toFixed();
 // @ts-expect-error - null as long as testGpu() has not run
 console.log( report.gpuTest.main );
 // @ts-expect-error - most fields are missing
 const empty: Report = { main: null };
 console.log( empty );
 
+// @ts-expect-error - a function that did not run has no time
+cause.calls.readPixels.toFixed();
 // @ts-expect-error - there is no such cause
 console.log( frame.parts.cpu );
 // @ts-expect-error - it is called ms

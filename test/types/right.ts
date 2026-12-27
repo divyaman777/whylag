@@ -37,6 +37,7 @@ same<Report[ 'causes' ], CauseShare[]>( true );
 same<Report[ 'otherCauses' ], CauseShare[]>( true );
 same<Report[ 'drawnOutside' ], number>( true );
 same<Report[ 'gpuLagMs' ], number | null>( true );
+same<Report[ 'gpuFrames' ], number | null>( true );
 same<Report[ 'gpuTest' ], GpuTest | null>( true );
 
 if ( report.canvas !== null ) {
@@ -48,7 +49,13 @@ if ( report.canvas !== null ) {
 }
 
 const largest = ( report.steady ? report.otherCauses : report.causes )[ 0 ];
-if ( largest !== undefined ) console.log( `${ Math.round( 100 * largest.share ) }% ${ largest.what }. ${ largest.hint || largest.fix }` );
+
+if ( largest !== undefined ) {
+
+	console.log( `${ Math.round( 100 * largest.share ) }% ${ largest.what }. ${ largest.hint || largest.fix }` );
+	for ( const [ name, ms ] of Object.entries( largest.calls ) ) console.log( `${ name }: ${ ms.toFixed( 1 ) } ms` );
+
+}
 
 // All causes are known, so this list is complete. A new cause makes this an error until it is added here too.
 

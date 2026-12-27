@@ -3,8 +3,8 @@
 // Opens test pages in an installed browser with an empty profile, prints every answer, and ends with exit code 0 if all of them are right.
 // A page can have options: "webgpu.html?only=gpu". --raw adds everything the pages report to a file, one line per page.
 //
-// Nearly all pages measure time. They need a visible window and a computer that does nothing else meanwhile. Only details.html does not:
-// it also works with --hidden, and without a graphics chip.
+// Nearly all pages measure time. They need a visible window and a computer that does nothing else meanwhile. Only details.html and unnoticed.html
+// do not: they also work with --hidden, and without a graphics chip.
 //
 // `safari` shows the pages in the WebKit of this Mac, which is the engine of Safari. See mac/webview.swift.
 // STUTTERSCOPE_CHROME_FLAGS: more flags for Chrome and Edge, separated by spaces.
@@ -177,7 +177,7 @@ const run = async () => {
 	try { options = parseArgs( { allowPositionals: true, options: { hidden: { type: 'boolean', default: false }, repeat: { type: 'string', default: '1' }, raw: { type: 'string' } } } ); } catch ( error ) { throw new Problem( error.message ); }
 
 	const { values: { hidden, repeat, raw }, positionals: [ name = 'chrome', ...names ] } = options, all = fs.readdirSync( here ).filter( ( file ) => file.endsWith( '.html' ) );
-	const pages = names.length === 0 ? [ hidden ? 'details.html' : 'ground-truth.html' ] : names.flatMap( ( page ) => page === 'all' ? all : [ page.replace( /^(\.\/)?test\//, '' ) ] );
+	const pages = names.length === 0 ? ( hidden ? [ 'details.html', 'unnoticed.html' ] : [ 'ground-truth.html' ] ) : names.flatMap( ( page ) => page === 'all' ? all : [ page.replace( /^(\.\/)?test\//, '' ) ] );
 	for ( const page of pages ) if ( all.includes( page.split( '?' )[ 0 ] ) === false ) throw new Problem( `There is no test page "${ page }". There are: ${ all.join( ', ' ) }` );
 	if ( /^[1-9]\d*$/.test( repeat ) === false ) throw new Problem( '--repeat needs a number.' );
 

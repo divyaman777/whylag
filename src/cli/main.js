@@ -9,11 +9,12 @@ import { openChrome } from './chrome.js';
 import { openFirefox } from './firefox.js';
 import { NO_SCREEN } from './launch.js';
 import { HELP, parse, Problem } from './options.js';
-import { busiest, FRAMES } from './profile.js';
+import { busiest, FRAMES, inWords } from './profile.js';
 import { ABILITIES, RESET, SNAPSHOT, testGpu, WRONG_PAGE } from './recorder.js';
 
 const VERSION = JSON.parse( fs.readFileSync( new URL( '../../package.json', import.meta.url ), 'utf8' ) ).version;
 const HIDDEN = 'Recorded without a window, so these numbers do not stand for real players.';
+const REPORT = 'Please report it: https://github.com/divyaman777/stutterscope/issues';
 const SLOW = 50; // milliseconds, from here on the recorder calls a frame slow
 
 const sleep = ( seconds ) => new Promise( ( resolve ) => setTimeout( resolve, 1000 * seconds ) );
@@ -35,13 +36,14 @@ export async function main( args ) {
 		const options = parse( args );
 		if ( options.help || options.version ) { await write( process.stdout, options.help ? HELP : VERSION ); return 0; }
 
-		const answer = await play( options );
-		await write( process.stdout, answer );
+		const result = await play( options );
+		await write( process.stdout, print( result, options ) );
+		if ( result.pages.some( ( x ) => x.report.error ) ) throw new Problem( `The recording ended early because of a mistake in this tool. The numbers up to then are right. ${ REPORT }` );
 		return 0;
 
 	} catch ( error ) {
 
-		await say( error instanceof Problem ? error.message : `stutterscope itself has made a mistake: ${ error.message }. Please report it: https://github.com/divyaman777/stutterscope/issues` );
+		await say( error instanceof Problem ? error.message : `stutterscope itself has made a mistake: ${ error.message }. ${ REPORT }` );
 		return error instanceof Problem ? error.code : 1;
 
 	}
@@ -67,7 +69,7 @@ function waitForStop() {
 
 const hasNoScreen = () => [ 'win32', 'darwin' ].includes( process.platform ) === false && ! process.env.DISPLAY && ! process.env.WAYLAND_DISPLAY;
 
-async function play( { address, seconds, skip, browser: wanted, flags, json, headless, sandbox } ) {
+async function play( { address, seconds, skip, browser: wanted, flags, headless, sandbox } ) {
 
 	const list = addresses( address ), found = findBrowser( wanted );
 	if ( hasNoScreen() && headless === false ) throw new Problem( NO_SCREEN, 2 );
@@ -82,7 +84,7 @@ async function play( { address, seconds, skip, browser: wanted, flags, json, hea
 		over.catch( () => {} );
 		await Promise.race( [ open( browser, list ), stopped, over ] );
 		say( `Recording for ${ spell( skip + seconds ) } in ${ found.name }.${ headless ? '' : ' Play the game in the new window and keep it visible.' }` );
-		return print( await record( browser, { seconds, skip, stop, isFirefox: found.isFirefox } ), { json, headless, browser: browser.version } );
+		return { ...await record( browser, { seconds, skip, stop, isFirefox: found.isFirefox } ), browser: browser.version };
 
 	} finally { await browser.close(); }
 
@@ -140,21 +142,27 @@ async function record( browser, { seconds, skip, stop, isFirefox } ) {
 	await look( { force: true, silent: () => { note ||= 'The page does not answer any more. Its code may be stuck in an endless loop.'; } } );
 
 	const drawn = [ ...pages.values() ].filter( ( x ) => x.report.drawnFrames > 0 ).sort( ( a, b ) => b.report.drawnFrames - a.report.drawnFrames );
+	const broken = [ ...pages.values() ].find( ( x ) => x.report.error );
+	if ( drawn.length === 0 && broken ) throw new Error( broken.report.error.split( '\n' )[ 0 ] );
 	if ( drawn.length === 0 ) throw new Problem( note !== '' ? `${ note } Nothing had been drawn until then.` : await whyNothing( browser, [ ...pages.values() ], isFirefox ), note.startsWith( 'Stopped' ) ? 130 : 1 );
 
-	const result = { pages: drawn, note }, [ { id, report } ] = drawn;
+	const result = { pages: drawn, notes: [ note ] }, [ { id, report, text } ] = drawn;
 
-	// The next question: which functions are it? Or, if the GPU is the limit, what keeps it busy? The recorder leaves the frames of that test
-	// out. If it does not work, takes too long, or nobody wants to wait for it, the answer is printed without it.
+	// The next question: which functions are it?
 
 	if ( [ 'gpu', 'building', 'idle', null ].includes( report.main ) === false ) drawn[ 0 ].functions = await functionsOf( browser, drawn[ 0 ] );
 
-	if ( report.main === 'gpu' && note === '' ) {
+	// Or what keeps the GPU busy? The recorder has a test for that. In Chrome, a slow GPU can hide completely behind thousands of draw calls, so it is
+	// tested then too. And wherever else the recorder recommends the test, because nobody can start it from outside.
 
-		say( 'Testing for a few seconds what keeps the GPU busy. The picture is wrong meanwhile.' );
-		const test = browser.ask( testGpu( id ), { limit: 25 } ).then( ( [ done ] ) => done ? browser.ask( SNAPSHOT ) : [] );
-		const tested = await Promise.race( [ test, ended.then( () => [] ) ] );
-		drawn[ 0 ] = tested.find( ( x ) => x.id === id ) ?? drawn[ 0 ];
+	const mayBeGpu = report.main === 'gpu' || ( report.main === 'script' && report.drawCalls >= 3000 ) || text.includes( 'testGpu()' );
+
+	if ( mayBeGpu && note === '' && ! report.error ) {
+
+		say( 'Testing the GPU for a few seconds. The picture is wrong meanwhile.' );
+		const [ test = { problem: 'it took too long.' } ] = await Promise.race( [ browser.ask( testGpu( id ), { limit: 70 } ), ended.then( () => [ null ] ) ] );
+		if ( test?.problem ) result.notes.push( `The GPU test did not work: ${ test.problem }` );
+		else if ( test ) { report.gpuTest = test; drawn[ 0 ].text += '\n' + test.text; }
 
 	}
 
@@ -172,7 +180,7 @@ async function functionsOf( browser, { id, report } ) {
 	if ( known === undefined ) return null; // the page is gone
 
 	const frames = known.frames.filter( ( [ , ms ] ) => ( ms > SLOW ) === isAboutSlow( report ) );
-	for ( const profile of await browser.profiles().catch( () => null ) ?? [] ) { const list = busiest( profile, known.clock, frames ); if ( list !== null ) return list.slice( 0, 20 ); }
+	for ( const profile of await browser.profiles().catch( () => null ) ?? [] ) { const list = busiest( profile, known.clock, frames ); if ( list !== null ) return list; }
 	return null;
 
 }
@@ -191,25 +199,15 @@ async function whyNothing( browser, pages, isFirefox ) {
 
 }
 
-function print( { pages, note }, { json, headless, browser } ) {
+function print( { pages, notes, browser }, { json, headless } ) {
 
-	const notes = [ note, headless ? HIDDEN : '' ].filter( Boolean );
+	notes = [ ...notes, headless ? HIDDEN : '' ].filter( Boolean );
 
 	// \x9b and its neighbours are commands for some terminals. JSON leaves them as they are.
 
-	if ( json ) return JSON.stringify( pages.map( ( { address, report, functions = null } ) => ( { address, browser, headless, notes, ...report, functions } ) ), null, 2 ).replace( /[\x7f-\x9f]/g, ( x ) => '\\u00' + x.charCodeAt( 0 ).toString( 16 ) );
+	if ( json ) return JSON.stringify( pages.map( ( { address, report, functions } ) => ( { address, browser, headless, notes, ...report, functions: functions?.slice( 0, 20 ) ?? null } ) ), null, 2 ).replace( /[\x7f-\x9f]/g, ( x ) => '\\u00' + x.charCodeAt( 0 ).toString( 16 ) );
 
 	return plain( [ ...notes, ...pages.map( ( { address, report, text, functions } ) => [ pages.length > 1 ? address : '',
-		report.gpu ? `Graphics: ${ report.gpu }${ report.canvas ? `, picture ${ report.canvas.join( ' x ' ) }` : '' }` : '', text, functions?.length > 0 ? describe( functions, isAboutSlow( report ) ) : '' ].filter( Boolean ).join( '\n' ) ) ].join( '\n\n' ) );
-
-}
-
-function describe( functions, slow ) {
-
-	const short = ( file ) => file.replace( /[?#].*/s, '' ).split( '/' ).pop() || file; // three.module.js
-	const lines = functions.filter( ( x, i ) => i === 0 || ( i < 8 && x.share >= 0.03 ) ).map( ( { name, file, line, column, share, mostly } ) =>
-		`${ String( Math.round( 100 * share ) ).padStart( 3 ) }%  ${ name.slice( 0, 80 ) }${ file === '' ? '' : `  ${ short( file ) }:${ line }:${ column }` }${ mostly === null ? '' : `, mostly in ${ mostly }` }` );
-	if ( functions[ 0 ].column > 500 ) lines.push( 'If these names tell you nothing, the game was built without them. A development version shows the real ones.' ); // minified, or WebAssembly
-	return [ `These functions took the most time in the ${ slow ? 'slow' : 'usual' } frames:`, ...lines ].join( '\n' );
+		report.gpu ? `Graphics: ${ report.gpu }${ report.canvas ? `, picture ${ report.canvas.join( ' x ' ) }` : '' }` : '', text, inWords( functions ?? null, `the ${ isAboutSlow( report ) ? 'slow' : 'usual' } frames` ) ].filter( Boolean ).join( '\n' ) ) ].join( '\n\n' ) );
 
 }

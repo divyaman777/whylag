@@ -13,7 +13,7 @@
  * Kinds: `page` a function of the page, `browser` one that is built in, `ours` one of this tool, `gc`, `idle`, `other` the browser's own work.
  */
 
-const OURS = 'stutterscope'; // the name of the recorder's code, see recorder.js
+export const OURS = 'stutterscope'; // Chrome calls all code of this tool so
 const CLOCK = 'stutterscopeClock';
 
 /** What the page with this recorder answers for the comparison of the clocks, and the start and length of its frames. */
@@ -29,9 +29,10 @@ export function fromChrome( { nodes, samples, timeDeltas, startTime } ) {
 
 	const place = new Map( nodes.map( ( node, i ) => [ node.id, i ] ) );
 	const kinds = { '(garbage collector)': 'gc', '(idle)': 'idle', '(program)': 'other', '(root)': 'other' };
+	const ours = new Set( nodes.filter( ( { callFrame } ) => callFrame.url === OURS ).map( ( { callFrame } ) => callFrame.scriptId ) ); // V8 leaves the name out when it has built a function into its caller
 
 	const calls = nodes.map( ( { callFrame: { functionName: name, scriptId, url: file, lineNumber, columnNumber } } ) =>
-		( { name, file, line: lineNumber + 1, column: columnNumber + 1, parent: - 1, kind: scriptId === '0' ? kinds[ name ] ?? 'browser' : file === OURS ? 'ours' : 'page' } ) );
+		( { name, file, line: lineNumber + 1, column: columnNumber + 1, parent: - 1, kind: scriptId === '0' ? kinds[ name ] ?? 'browser' : ours.has( scriptId ) ? 'ours' : 'page' } ) );
 	nodes.forEach( ( { children = [] }, i ) => { for ( const id of children ) calls[ place.get( id ) ].parent = i; } );
 
 	let time = startTime;
@@ -48,6 +49,10 @@ export function fromFirefox( { meta, processes } ) {
 	const { stackTable, frameTable, stringTable, samples } = thread, stack = stackTable.schema, frame = frameTable.schema;
 	const gc = meta.categories.findIndex( ( x ) => x.name.startsWith( 'GC' ) ), idle = meta.categories.findIndex( ( x ) => x.name === 'Idle' );
 
+	// Code of this tool has the address of the page, like a script that stands in it. But every script has a number, and the clock tells ours.
+
+	const ours = stringTable.find( ( text ) => text.startsWith( CLOCK ) ).match( /\[\d+\]$/ )?.[ 0 ] ?? 'unknown';
+
 	const calls = stackTable.data.map( ( entry ) => {
 
 		const f = frameTable.data[ entry[ stack.frame ] ], text = stringTable[ f[ frame.location ] ], category = f[ frame.category ], parent = entry[ stack.prefix ] ?? - 1;
@@ -59,7 +64,7 @@ export function fromFirefox( { meta, processes } ) {
 		if ( file === undefined && wasm !== null ) return { name: wasm[ 1 ], file: wasm[ 2 ], line: 1, column: 1 + Number( wasm[ 3 ] ), parent, kind: 'page' };
 
 		if ( file === undefined || file === 'self-hosted' ) return { name: name || text, file: '', line: 0, column: 0, parent, kind: text.startsWith( '0x' ) ? 'address' : category === gc ? 'gc' : category === idle ? 'idle' : 'browser' };
-		return { name, file, line: + line, column: + column, parent, kind: file === OURS || /^(chrome|resource):/.test( file ) ? 'ours' : 'page' };
+		return { name, file, line: + line, column: + column, parent, kind: text.endsWith( ours ) || /^(chrome|resource|moz-src):/.test( file ) ? 'ours' : 'page' };
 
 	} );
 
@@ -75,7 +80,7 @@ export function fromFirefox( { meta, processes } ) {
  * @param {number[]} clock - From when to when the page has run the function CLOCK, in its own time.
  * @param {number[][]} frames - Start and length of the frames that count, in the page's time.
  * @return {Object[]|null} `name`, `file`, `line`, `column`, `ms`, `share` of these frames, and `mostly`: the built-in function in which most
- *   of this time went by. The longest first. Null if this is the profile of another page.
+ *   of this time went by. The longest first. Null if this is the profile of another page, or if it does not cover most of these frames.
  */
 export function busiest( { calls, looks }, clock, frames ) {
 
@@ -89,7 +94,7 @@ export function busiest( { calls, looks }, clock, frames ) {
 	const ahead = ( then[ 0 ][ 0 ] + then.at( - 1 )[ 0 ] - clock[ 0 ] - clock[ 1 ] ) / 2;
 
 	const found = new Map(), total = frames.reduce( ( sum, [ , ms ] ) => sum + ms, 0 );
-	let next = 0;
+	let next = 0, covered = 0;
 
 	for ( let i = 0; i < looks.length - 1; i ++ ) {
 
@@ -98,22 +103,26 @@ export function busiest( { calls, looks }, clock, frames ) {
 		if ( next === frames.length ) break;
 		if ( t < frames[ next ][ 0 ] ) continue;
 
-		// Time in a built-in function belongs to the function of the page that has called it. That is the place where something can be changed.
+		// Time in a built-in function belongs to the function of the page that has called it. That is the place where something can be changed. The
+		// recorder stands in for some built-in functions. Its own work, which nothing in the page has called, is left out.
 
-		const { kind, name } = calls[ call ];
-		let owner = call, isOurs = kind === 'ours';
-		if ( kind === 'browser' ) while ( owner >= 0 && calls[ owner ].kind !== 'page' ) { if ( calls[ owner ].kind === 'ours' ) isOurs = true; owner = calls[ owner ].parent; }
-		if ( kind === 'idle' || ( isOurs && ( owner < 0 || kind === 'ours' ) ) ) continue;
+		const { kind, name } = calls[ call ], ms = looks[ i + 1 ][ 0 ] - at;
+		let owner = call, isOurs = false;
+		covered += ms;
+		if ( kind === 'browser' || kind === 'ours' ) while ( owner >= 0 && calls[ owner ].kind !== 'page' ) { if ( calls[ owner ].kind === 'ours' ) isOurs = true; owner = calls[ owner ].parent; }
+		if ( kind === 'idle' || ( isOurs && owner < 0 ) ) continue;
 
 		const what = kind === 'gc' ? 'garbage collection' : kind === 'other' || owner < 0 ? 'the browser itself' : null;
 		const place = what === null ? calls[ owner ] : { name: what, file: '', line: 0, column: 0 }, key = [ place.name, place.file, place.line, place.column ].join( '\n' );
 		if ( found.has( key ) === false ) found.set( key, { name: place.name || 'a function without a name', file: place.file, line: place.line, column: place.column, ms: 0, inside: new Map() } );
 
-		const x = found.get( key ), ms = looks[ i + 1 ][ 0 ] - at;
+		const x = found.get( key );
 		x.ms += ms;
 		if ( what === null && kind === 'browser' ) x.inside.set( name, ( x.inside.get( name ) ?? 0 ) + ms );
 
 	}
+
+	if ( covered <= total / 2 ) return null;
 
 	return [ ...found.values() ].sort( ( a, b ) => b.ms - a.ms ).map( ( { inside, ms, ...x } ) => {
 
@@ -121,5 +130,19 @@ export function busiest( { calls, looks }, clock, frames ) {
 		return { ...x, ms, share: ms / total, mostly: time > ms / 2 ? most : null };
 
 	} );
+
+}
+
+/** The same for people. `which`: these frames, in words. */
+export function inWords( list, which ) {
+
+	if ( list === null ) return '';
+	if ( list.reduce( ( sum, x ) => sum + x.share, 0 ) < 0.2 ) return `The page itself did almost nothing in ${ which }. It waited for another part of the browser, or for another program.`;
+
+	const short = ( file ) => file.replace( /[?#].*/s, '' ).split( '/' ).pop() || file; // three.module.js
+	const lines = list.filter( ( x ) => x.share >= Math.min( 0.03, list[ 0 ].share / 2 ) ).slice( 0, 8 ).map( ( { name, file, line, column, share, mostly } ) =>
+		`${ String( Math.round( 100 * share ) ).padStart( 3 ) }%  ${ name.slice( 0, 80 ) }${ file === '' ? '' : `  ${ short( file ) }:${ line }:${ column }` }${ mostly === null ? '' : `, mostly in ${ mostly }` }` );
+	if ( list[ 0 ].column > 500 ) lines.push( 'If these names tell you nothing, the game was built without them. A development version shows the real ones.' ); // minified, or WebAssembly
+	return [ `These functions took the most time in ${ which }:`, ...lines ].join( '\n' );
 
 }

@@ -3,6 +3,7 @@
  */
 
 import fs from 'node:fs';
+import { OURS } from './profile.js';
 
 const library = fs.readFileSync( new URL( '../../dist/stutterscope.js', import.meta.url ), 'utf8' );
 
@@ -38,7 +39,7 @@ for ( const canvas of [ globalThis.HTMLCanvasElement?.prototype, globalThis.Offs
 }
 
 } )();
-//# sourceURL=stutterscope`;
+//# sourceURL=${ OURS }`;
 
 /** Gives the state of a recorder, or nothing where there is none. */
 export const SNAPSHOT = `( ( { scope, id } = {} ) => {
@@ -49,8 +50,8 @@ export const SNAPSHOT = `( ( { scope, id } = {} ) => {
 
 export const RESET = 'globalThis.__stutterscope?.scope.reset()';
 
-/** Finds out in one page what keeps the GPU busy. Answers true when the recorder knows it. */
-export const testGpu = ( id ) => `globalThis.__stutterscope?.id === ${ id } ? __stutterscope.scope.testGpu().then( () => true, () => undefined ) : undefined`;
+/** Finds out in one page what keeps the GPU busy. Gives the result, or the `problem`. */
+export const testGpu = ( id ) => `globalThis.__stutterscope?.id === ${ id } ? __stutterscope.scope.testGpu().catch( ( error ) => ( { problem: error.message.replace( 'stutterscope: ', '' ) } ) ) : undefined`;
 
 /** What is wrong with the page that was opened: the number of the server's error, 404 for example. Nothing if it is all right. */
 export const WRONG_PAGE = `( () => {

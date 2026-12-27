@@ -164,6 +164,8 @@ for ( const name of names ) {
 			const x = await record( '/webgpu', { seconds: 3 } ); // drawn by the processor, it needs a moment
 			if ( x.code === 1 && /No game was seen/.test( x.err ) && ( name === 'firefox' || process.platform !== 'linux' ) ) return t.skip( 'this browser has no adapter for WebGPU here' );
 			plays( x, /webgpu$/ );
+			const { drawnFrames, frames } = x.pages[ 0 ];
+			assert.ok( drawnFrames > 0.5 * frames, `the graphics device was lost: only ${ drawnFrames } of ${ frames } frames drew something` );
 
 		} );
 
@@ -248,15 +250,22 @@ for ( const name of names ) {
 
 	} );
 
-	test( `${ name }: a GPU that is too slow is tested at the end`, { skip }, async ( t ) => {
+	test( `${ name }: the GPU is tested at the end if the recorder recommends it`, { skip }, async ( t ) => {
 
-		const tests = ( x, address ) => { plays( x, address ); assert.match( x.err, /Testing for a few seconds what keeps the GPU busy/ ); };
+		const tests = ( x, address ) => { plays( x, address ); assert.match( x.err, /Testing the GPU/ ); };
 
 		await t.test( 'the answer', async () => { const x = await record( '/gpu' ); tests( x, /\/gpu$/ ); assert.match( x.pages[ 0 ].gpuTest?.text ?? '', /^GPU test: / ); } );
-		await t.test( 'the test fails', async () => { const x = await record( '/gpu-fails' ); tests( x, /fails$/ ); assert.equal( x.pages[ 0 ].gpuTest, null ); } );
+		await t.test( 'the test fails', async () => {
+
+			const x = await record( '/gpu-fails' );
+			tests( x, /fails$/ );
+			assert.equal( x.pages[ 0 ].gpuTest, null );
+			assert.ok( x.pages[ 0 ].notes.includes( 'The GPU test did not work: not today.' ), x.pages[ 0 ].notes.join( ' ' ) );
+
+		} );
 		await t.test( 'Ctrl+C during the test', { skip: windows && 'a program cannot send Ctrl+C on Windows' }, async () => {
 
-			const x = await record( '/gpu-hangs', { during: async ( { child, says } ) => { await says( /Testing/ ); child.kill( 'SIGINT' ); } } );
+			const x = await record( '/gpu-hangs', { during: async ( { child, says } ) => { await says( /Testing the GPU/ ); child.kill( 'SIGINT' ); } } );
 			tests( x, /hangs$/ );
 			assert.equal( x.pages[ 0 ].gpuTest, null );
 			assert.equal( x.pages[ 0 ].notes.length, 1, 'the recording itself was not stopped early' );

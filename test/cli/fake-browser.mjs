@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Stands in for a browser that makes mistakes. The variable FAKE says which one. It understands just enough of the Chrome DevTools protocol.
+// Stands in for a browser that makes mistakes. The variable FAKE says which one, or in JSON what the recorder in its page answers: `report`,
+// `text`, and `test` for the test of the GPU. It understands just enough of the Chrome DevTools protocol.
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -15,7 +16,8 @@ if ( mode === 'firefox' ) {
 
 }
 
-const input = new net.Socket( { fd: 3 } ), output = new net.Socket( { fd: 4 } ), report = { drawnFrames: 10, frames: 10, main: null };
+const input = new net.Socket( { fd: 3 } ), output = new net.Socket( { fd: 4 } );
+const told = mode?.startsWith( '{' ) ? JSON.parse( mode ) : {}, state = { id: 1, address: 'http://game/', text: 'the answer ☃', ms: 1, ...told, report: { drawnFrames: 10, frames: 10, main: null, error: null, gpuTest: null, ...told.report } };
 const send = ( message ) => {
 
 	const bytes = Buffer.from( JSON.stringify( message ) + '\0' );
@@ -26,7 +28,7 @@ const send = ( message ) => {
 const answers = {
 	'Browser.getVersion': () => ( { product: 'Fäke/1 – ☃' } ),
 	'Page.getFrameTree': () => ( { frameTree: {} } ),
-	'Runtime.evaluate': ( { expression } ) => ( { result: { value: expression.includes( 'scope.text()' ) ? { id: 1, address: 'http://game/', report, text: 'the answer ☃', ms: 1 } : undefined } } )
+	'Runtime.evaluate': ( { expression } ) => ( { result: { value: expression.includes( 'scope.text()' ) ? state : expression.includes( 'testGpu()' ) ? told.test : undefined } } )
 };
 
 let rest = '';

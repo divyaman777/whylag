@@ -36,7 +36,8 @@ Ctrl+C ends the recording early and prints the answer. A second Ctrl+C quits.
 
 Exit codes
   0    an answer was printed
-  1    no answer: the page did not open, crashed, or drew nothing
+  1    no answer: the page did not open, crashed, or drew nothing. Or a mistake in
+       this tool, then the answer can be incomplete
   2    wrong options, or no browser found
   130  stopped with Ctrl+C before there was an answer`;
 

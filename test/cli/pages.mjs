@@ -8,10 +8,10 @@ const draw = `const gl = canvas.getContext( 'webgl2' ) || canvas.getContext( 'we
 const page = ( code, body = '<canvas id="c"></canvas>' ) => `<!doctype html><meta charset="utf-8"><title>test</title>${ body }<script>${ code }</script>`;
 const game = ( code = '' ) => page( `const canvas = document.getElementById( 'c' ); ${ draw } ${ code }` );
 
-// A game with a GPU that is too slow. Whether the recorder recognises one depends on the speed of the computer, and test/run.mjs checks that. Here it
-// always says so, because these pages are for what the command does next.
+// A game whose recorder always says these words. What it really says depends on the speed of the computer, and test/run.mjs checks that. These pages
+// are for what the command does next.
 
-const slowGpu = ( code = '' ) => game( `const { scope } = __stutterscope, { report } = scope; scope.report = () => ( { ...report(), main: 'gpu' } ); ${ code }` );
+const says = ( words, code = '' ) => game( `const { scope } = __stutterscope; scope.text = () => '${ words }'; ${ code }` );
 
 // The inside of a function that takes a known time
 
@@ -36,14 +36,16 @@ const files = {
 	'/script': page( `const canvas = document.getElementById( 'c' ); ${ slow }` ),
 	'/timer': game( `WebAssembly.instantiateStreaming( fetch( '/level.wasm' ) ).then( ( { instance: { exports: { readLevel } } } ) => {
 		setInterval( () => { const end = performance.now() + 120; while ( performance.now() < end ) readLevel( 100000 ); }, 300 ); } );` ),
-	'/gpu': slowGpu(),
-	'/gpu-fails': slowGpu( "scope.testGpu = () => Promise.reject( new Error( 'Not today' ) );" ),
-	'/gpu-hangs': slowGpu( 'scope.testGpu = () => new Promise( () => {} );' ),
+	'/gpu': says( 'The GPU could not keep up. testGpu() measures why.' ),
+	'/gpu-fails': says( 'testGpu() finds out.', "scope.testGpu = () => Promise.reject( new Error( 'stutterscope: not today.' ) );" ),
+	'/gpu-hangs': says( 'testGpu() finds out.', 'scope.testGpu = () => new Promise( () => {} );' ),
 	'/webgpu': page( `( async () => {
 		const adapter = await navigator.gpu?.requestAdapter(), device = await adapter?.requestDevice(), context = document.getElementById( 'c' ).getContext( 'webgpu' );
 		if ( ! device ) return;
+		let isLost = false; device.lost.then( () => { isLost = true; } ); // submit() goes on without an error then, but nothing is drawn any more
 		context.configure( { device, format: navigator.gpu.getPreferredCanvasFormat() } );
 		const frame = () => {
+			if ( isLost ) return;
 			const encoder = device.createCommandEncoder();
 			encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [ 0, 1, 0, 1 ] } ] } ).end();
 			device.queue.submit( [ encoder.finish() ] ); requestAnimationFrame( frame );

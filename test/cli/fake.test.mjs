@@ -15,7 +15,7 @@ const run = ( mode, { program = path.join( here, 'fake-browser.mjs' ), args = [ 
 	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/stutterscope.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
 	assert.deepEqual( fs.readdirSync( folder ), [], 'a folder was left' );
 	fs.rmdirSync( folder );
-	return { status, stdout, last: stderr.trim().split( '\n' ).pop() };
+	return { status, stdout, stderr, last: stderr.trim().split( '\n' ).pop() };
 
 };
 
@@ -38,6 +38,41 @@ test( 'a page that crashes and a window that closes still give the answer up to 
 	assert.match( crash.stdout, /The page crashed after [12] seconds?\.[^]*the answer/ );
 	assert.match( closed.stdout, /The window was closed after [12] seconds?\.[^]*the answer/ );
 	assert.deepEqual( [ crash.status, closed.status ], [ 0, 0 ] );
+
+} );
+
+test( 'the GPU is tested where that helps', { skip }, () => {
+
+	const test = { text: 'GPU test: 5 ms.', main: 'other' }, args = [ '--seconds', '1' ];
+	const play = ( report, more, json = [] ) => run( JSON.stringify( { report, test, ...more } ), { args: [ ...args, ...json ] } );
+
+	for ( const x of [ play( { main: 'gpu' } ), play( { main: 'script', drawCalls: 3000 } ), play( { main: 'idle' }, { text: 'the answer: testGpu() finds out.' } ) ] ) {
+
+		assert.match( x.stderr, /Testing the GPU/ );
+		assert.match( x.stdout, /the answer[^]*\nGPU test: 5 ms\.\n/ );
+		assert.equal( x.status, 0 );
+
+	}
+
+	assert.doesNotMatch( play( { main: 'script', drawCalls: 2999 } ).stderr, /Testing/ );
+	assert.deepEqual( JSON.parse( play( { main: 'gpu' }, {}, [ '--json' ] ).stdout )[ 0 ].gpuTest, test );
+
+	const failed = play( { main: 'gpu' }, { test: { problem: 'not today.' } } );
+	assert.match( failed.stdout, /The GPU test did not work: not today\.\n[^]*the answer/ );
+	assert.equal( failed.status, 0 );
+
+} );
+
+test( 'the recorder in the page has made a mistake', { skip }, () => {
+
+	const error = 'TypeError: x is not a function\n    at next (stutterscope:5:3)', args = [ '--seconds', '1' ], asks = /mistake.* Please report it: https:\/\/github\.com\//;
+	const later = run( JSON.stringify( { report: { main: 'gpu', error } } ), { args } ), json = run( JSON.stringify( { report: { error } } ), { args: [ ...args, '--json' ] } ), atOnce = run( JSON.stringify( { report: { drawnFrames: 0, error } } ), { args } );
+
+	assert.match( later.stdout, /the answer/, 'the numbers up to then are right' );
+	assert.doesNotMatch( later.stderr, /Testing/, 'a recorder that has stopped cannot test' );
+	assert.equal( JSON.parse( json.stdout )[ 0 ].error, error );
+	assert.match( atOnce.last, /TypeError: x is not a function\. Please/ );
+	for ( const x of [ later, json, atOnce ] ) { assert.equal( x.status, 1 ); assert.match( x.last, asks ); }
 
 } );
 

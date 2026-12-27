@@ -7,7 +7,7 @@ import path from 'node:path';
 import { didNotOpen, isThisComputer } from './address.js';
 import { launch } from './launch.js';
 import { Problem } from './options.js';
-import { fromChrome } from './profile.js';
+import { fromChrome, OURS } from './profile.js';
 import { RECORDER } from './recorder.js';
 import { talk } from './talk.js';
 
@@ -22,9 +22,11 @@ const SWITCHES = [ '--remote-debugging-pipe', '--no-first-run', '--no-default-br
 // Without a window there is often no graphics chip either. Chrome then draws with the processor if a switch allows it. Its documentation
 // (docs/gpu/swiftshader.md) recommends this for tests, but not for pages that nobody trusts. On Linux it never uses the chip without a window.
 // There the whole page is drawn with the processor: if only the game is, Chrome copies every picture back on the thread of the page, and a game
-// that is too much for the GPU looks as if its timers were slow (measured: 900 of 1000 ms).
+// that is too much for the GPU looks as if its timers were slow (measured: 900 of 1000 ms). The two switches for Vulkan are for WebGPU. Without
+// them a game loses its graphics device after the first picture (measured: 2 of 140 frames were drawn).
 
-const HEADLESS = [ '--headless', '--window-size=1920,1080', '--enable-unsafe-swiftshader', ...( process.platform === 'linux' ? [ '--use-angle=swiftshader', '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader' ] : [] ) ];
+const SOFTWARE = [ '--use-angle=swiftshader', '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader' ];
+const HEADLESS = [ '--headless', '--window-size=1920,1080', '--enable-unsafe-swiftshader', ...( process.platform === 'linux' ? SOFTWARE : [] ) ];
 
 /** A container often has only 64 MiB of shared memory. Pages crash there, unless the browser uses files instead. */
 const littleSharedMemory = () => { try { const { bavail, bsize } = fs.statfsSync( '/dev/shm' ); return bavail * bsize < 256 * 1048576; } catch { return false; } };
@@ -113,7 +115,7 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 	const evaluate = async ( sessionId, target, expression, limit ) => {
 
 		const list = await places( sessionId, target, limit );
-		const answers = await Promise.all( list.map( ( place ) => send( 'Runtime.evaluate', { expression, ...place, returnByValue: true, awaitPromise: true }, { sessionId, limit } ) ) );
+		const answers = await Promise.all( list.map( ( place ) => send( 'Runtime.evaluate', { expression: `${ expression }\n//# sourceURL=${ OURS }`, ...place, returnByValue: true, awaitPromise: true }, { sessionId, limit } ) ) );
 		return answers.map( ( x ) => x.result.value ).filter( ( x ) => x !== undefined );
 
 	};

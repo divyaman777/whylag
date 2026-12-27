@@ -119,15 +119,19 @@ test( 'src has no unknown names and nothing unused', () => {
 
 const realObjects = async () => {
 
-	const browser = fakeBrowser(), objects = {};
+	const { diagnose, showPanel, paceFrames } = await import( pathToFileURL( path.join( installed, 'src/index.js' ) ) ), objects = {};
+	let scope;
+
+	const rough = fakeBrowser( { clock: 100 } ); // a browser that hides the exact time
+	try { scope = diagnose(); objects.roughClock = [ 'Report', scope.report() ]; } finally { scope?.stop(); rough.close(); }
+
+	const browser = fakeBrowser();
 	const kinds = ( object ) => Object.fromEntries( Object.entries( object ).map( ( [ name, value ] ) => [ name, typeof value ] ) );
 	const element = () => new Proxy( () => {}, { apply: element, get: ( target, name ) => name in target ? target[ name ] : element() } ); // every call on it works and gives another one
 	Object.assign( document, { createElement: element, body: element() } );
-	let scope;
 
 	try {
 
-		const { diagnose, showPanel, paceFrames } = await import( pathToFileURL( path.join( installed, 'src/index.js' ) ) );
 		scope = diagnose( { slow: 40, low: 1 } );
 		objects.nothing = [ 'Report', scope.report() ];
 		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow, the page asks it now and then, and one frame is long
@@ -147,7 +151,7 @@ const realObjects = async () => {
 
 		const report = scope.report(), frame = scope.frames()[ 0 ], causes = [ ...report.causes, ...report.otherCauses ];
 		const filled = ( x ) => x !== null && ( typeof x !== 'object' || Object.keys( x ).length > 0 );
-		for ( const list of [ [ report ], [ frame ], causes ] ) assert.deepEqual( Object.keys( list[ 0 ] ).filter( ( name ) => list.some( ( x ) => filled( x[ name ] ) ) === false ), [] );
+		for ( const list of [ [ report, objects.roughClock[ 1 ] ], [ frame ], causes ] ) assert.deepEqual( Object.keys( list[ 0 ] ).filter( ( name ) => list.some( ( x ) => filled( x[ name ] ) ) === false ), [] );
 		Object.assign( objects, { report: [ 'Report', report ], frame: [ 'Frame', frame ], functions: [ 'Record<keyof Scope, "function">', kinds( scope ) ] } );
 		scope.stop();
 

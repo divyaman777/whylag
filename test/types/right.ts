@@ -36,6 +36,9 @@ same<Report[ 'main' ], Cause | null>( true );
 same<Report[ 'causes' ], CauseShare[]>( true );
 same<Report[ 'otherCauses' ], CauseShare[]>( true );
 same<Report[ 'drawnOutside' ], number>( true );
+same<Report[ 'slow' ], number>( true );
+same<Report[ 'clockMs' ], number | null>( true );
+same<Report[ 'objects' ], number>( true );
 same<Report[ 'gpuLagMs' ], number | null>( true );
 same<Report[ 'gpuFps' ], number | null>( true );
 same<Report[ 'gpuTest' ], GpuTest | null>( true );
@@ -71,6 +74,7 @@ const gpuTime: number = frames.reduce( ( sum, frame ) => sum + frame.parts.gpu, 
 const longest = frames.reduce<Frame | null>( ( a, b ) => a === null || b.ms > a.ms ? b : a, null );
 if ( longest !== null ) console.log( gpuTime, longest.start, longest.drawCalls, longest.vertices, longest.uploadedBytes, longest.shadersBuilt );
 same<Frame[ 'gpuLagMs' ], number | null>( true );
+same<Frame[ 'objects' ], number>( true );
 
 // testGpu()
 

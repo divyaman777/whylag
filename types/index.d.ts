@@ -41,7 +41,7 @@ export interface CauseShare {
 
 /** What was recorded, in numbers. All lengths are in milliseconds. */
 export interface Report {
-	/** The cause that matters most. `null`: nothing was too slow. */
+	/** The cause that matters most. `null`: nothing was too slow, or the browser hides the exact time, see `clockMs`. */
 	main: Cause | null;
 	/** `true`: the game is slow all the time, see `otherCauses` first. `false`: see `causes` first. */
 	steady: boolean;
@@ -65,7 +65,9 @@ export interface Report {
 	/** Middle value of all frame lengths. */
 	usualFrameMs: number;
 	longestFrameMs: number;
-	/** Number of frames that took longer than the option `slow`. */
+	/** The option `slow` of `diagnose()`: frames longer than this count as slow. */
+	slow: number;
+	/** Number of slow frames. */
 	slowFrames: number;
 	/** Length of all slow frames together. */
 	slowMs: number;
@@ -83,14 +85,21 @@ export interface Report {
 	framesWithBuilds: number;
 	/** Most data sent to the GPU in one frame. 1 MiB is 1,048,576 bytes. */
 	mostUploadedMiB: number;
-	/** Draw calls in a usual frame: the middle value of all frames that drew something. */
+	/** Draw calls that the page makes in a usual frame: the middle value of all frames that drew something. */
 	drawCalls: number;
+	/** Objects that these calls draw. One multi-draw call or render bundle can draw many. The copies of instancing count as one. */
+	objects: number;
 	/** Vertices in a usual frame, counted the same way. */
 	vertices: number;
 	/** How long after the page had ordered a picture the GPU finished it, middle value. `null` if unknown, for example in WebGL 1. */
 	gpuLagMs: number | null;
 	/** `false`: nothing was drawn, or the browser cannot tell when the GPU has finished (WebGL 1). */
 	gpuMeasured: boolean;
+	/**
+	 * One step of the browser's clock, if it is too rough to find causes. Some browsers do this to protect against tracking. `main` is `null`
+	 * then, and there are no `causes` and `otherCauses`. `null`: the clock is good enough.
+	 */
+	clockMs: number | null;
 	/** Name of the graphics chip. Empty if unknown. */
 	gpu: string;
 	/** Size of the picture in pixels. `null` if unknown. */
@@ -107,7 +116,10 @@ export interface Frame {
 	ms: number;
 	/** Where this time went. All parts together are `ms`. */
 	parts: Record<Cause, number>;
+	/** Draw calls that the page made. */
 	drawCalls: number;
+	/** Objects that these calls drew, see `Report`. */
+	objects: number;
 	vertices: number;
 	/** Bytes sent to the GPU. */
 	uploadedBytes: number;

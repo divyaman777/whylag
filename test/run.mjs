@@ -157,8 +157,9 @@ const show = ( page, answer, hidden ) => {
 	const { out = [] } = answer;
 	if ( out.length === 0 ) { console.log( 'FAIL Nothing was checked.' ); return [ 'nothing was checked' ]; }
 
-	for ( const { name, ok, top, share, text, ...rest } of out ) {
+	for ( const { name, ok, top, share, text, skipped, ...rest } of out ) {
 
+		if ( skipped ) { console.log( `skip ${ name }: ${ skipped }` ); continue; }
 		console.log( `${ ok === null ? 'open' : ok ? 'ok  ' : 'FAIL' } ${ name.padEnd( 14 ) } ${ top ?? 'nothing' }${ share > 0 ? ` ${ Math.round( 100 * share ) }%` : '' }${ ok === null ? ', cannot be told apart' : '' }` );
 		if ( ! ok && Object.keys( rest ).length > 0 ) console.log( `     ${ JSON.stringify( rest ) }` );
 		if ( ok === false && text ) console.log( text.replace( /^/gm, '     ' ) );
@@ -193,7 +194,7 @@ const run = async () => {
 	const jobs = Array.from( { length: Number( repeat ) }, () => pages ).flat(), wrong = new Map(); // what was wrong -> how often
 	const address = ( i ) => i < jobs.length ? `/test/${ jobs[ i ] }${ jobs[ i ].includes( '?' ) ? '&' : '?' }tag=${ i + 1 }` : '';
 	const opened = new Set();
-	let current = 0, answered = null, skipped = 0, open = 0;
+	let current = 0, answered = null, skipped = 0, open = 0, untested = 0; // pages, rows, rows
 
 	// The tag of a page is its number, counted from 1. An answer of an earlier page can still arrive when the next one is running.
 
@@ -226,6 +227,7 @@ const run = async () => {
 
 				problems = show( page, result, hidden );
 				open += ( result.out ?? [] ).filter( ( o ) => o.ok === null ).length;
+				untested += ( result.out ?? [] ).filter( ( o ) => o.skipped ).length;
 
 			} else {
 
@@ -241,9 +243,10 @@ const run = async () => {
 
 	} finally { server.close(); server.closeAllConnections(); }
 
-	console.log( wrong.size > 0 ? '\nNot right:' : skipped === jobs.length ? '\nNothing was tested.' : open > 0 ? '\nNothing is wrong.' : '\nEverything is right.' );
+	console.log( wrong.size > 0 ? '\nNot right:' : skipped === jobs.length ? '\nNothing was tested.' : open + untested > 0 ? '\nNothing is wrong.' : '\nEverything is right.' );
 	for ( const [ what, times ] of wrong ) console.log( `  ${ what }${ repeat > 1 ? ` (${ times } of ${ repeat })` : '' }` );
 	if ( open > 0 ) console.log( `Cannot be told apart, and the library says so: ${ open }` );
+	if ( untested > 0 ) console.log( `Could not be tested here: ${ untested }` );
 	return wrong.size > 0 ? 1 : 0;
 
 };

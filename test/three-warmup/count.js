@@ -7,13 +7,15 @@
 //            kind of target or with blending took as long as the very first one (measured in Chrome, Firefox and Safari).
 //            A WebGPU pipeline contains all that, so there it equals `drawn`.
 //
+// `COUNT.asked` is something else: how often a page asked whether a WebGL shader is ready.
+//
 // A game that does not stutter because of shaders keeps all of them at 0 while it is played. `COUNT.last` tells what the last one was,
 // `COUNT.simple = true` leaves out `states`, which needs many questions for every draw.
 
 ( () => {
 
 	const names = [ 'built', 'used', 'drawn', 'states' ];
-	const count = globalThis.COUNT = { built: 0, used: 0, drawn: 0, states: 0, last: '', simple: false };
+	const count = globalThis.COUNT = { built: 0, used: 0, drawn: 0, states: 0, asked: 0, last: '', simple: false };
 	const known = new WeakMap(); // program or pipeline -> what happened to it already
 	const active = new WeakMap(); // context or pass -> its active program or pipeline
 
@@ -106,6 +108,7 @@
 
 		wrap( prototype, 'linkProgram', ( gl, [ program ] ) => { count.built ++; if ( count.simple === false ) count.last = describe( gl, program ); add( program ); } );
 		wrap( prototype, 'useProgram', ( gl, [ program ] ) => use( gl, program ) );
+		wrap( prototype, 'getProgramParameter', ( gl, [ , name ] ) => { if ( name === 0x91B1 ) count.asked ++; } );
 		wrap( prototype, 'drawArrays', ( gl, [ , , n ] ) => draw( gl, n, glState( gl ) ) );
 		wrap( prototype, 'drawElements', ( gl, [ , n ] ) => draw( gl, n, glState( gl ) ) );
 		wrap( prototype, 'drawArraysInstanced', ( gl, [ , , n, m ] ) => draw( gl, n * m, glState( gl ) ) );

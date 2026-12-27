@@ -132,7 +132,7 @@ async function whole( name, options, { prepare = () => {}, helper = {}, setUp = 
 /** Waits until a warm-up that ended early has cleaned up: shaders that are still being built keep it busy a little longer */
 async function settled( { renderer } ) {
 
-	const place = kind === 'webgpu' ? renderer._pipelines : renderer.getContext(), name = kind === 'webgpu' ? 'getForRender' : 'linkProgram';
+	const place = kind === 'webgpu' ? renderer.backend : renderer.getContext(), name = kind === 'webgpu' ? 'destroyPipeline' : 'linkProgram';
 	while ( Object.hasOwn( place, name ) ) await nextFrame();
 
 }
@@ -304,6 +304,32 @@ test( 'objects come and go while it runs', async () => {
 	samePictures( pictures, expected.pictures );
 
 } );
+
+test( 'shaders that are thrown away while they are built', async () => {
+
+	// Pictures that arrive during the loading screen are enough for that. WebGPURenderer goes on asking for ever whether such a shader is
+	// ready, and stops with an error when the context is lost: playAll() would notice the first, the page the second.
+
+	const game = await start(), { backend } = game.renderer, { createRenderPipeline } = backend, created = new Set();
+	const map = new THREE.DataTexture( new Uint8Array( [ 200, 90, 90, 255 ] ), 1, 1, THREE.RGBAFormat );
+	map.needsUpdate = true;
+	backend.createRenderPipeline = function ( { material } ) { created.add( material ); return createRenderPipeline.apply( backend, arguments ); };
+	let changed = 0;
+
+	done( await warm( game, { onProgress: () => {
+
+		for ( const material of created ) if ( material.isMeshStandardMaterial && material.map === null ) { material.map = map; material.needsUpdate = true; changed ++; }
+		created.clear();
+
+	} } ) );
+
+	const { count } = await playAll( game );
+	game.end();
+	nothing( count, 'while playing' );
+	check( changed > 0, 'no material was changed' );
+	return `${ changed } materials changed right after their shader was started`;
+
+}, classic === false );
 
 test( 'shadow maps that are drawn only once', () => whole( 'once', {}, { prepare: ( { lights, renderer } ) => {
 

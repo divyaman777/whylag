@@ -371,7 +371,7 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
  */
 function collectPipelines( renderer, nonBlocking, isLost, most ) {
 
-	const { backend, _pipelines: pipelines } = renderer, building = new Set();
+	const { backend, _pipelines: pipelines } = renderer, building = new Set(), unwanted = new Set();
 	let started = 0, objects = new Set(), drawn = new Set(), leftOut = new Set(), limited = false;
 
 	const undo = [ replace( backend, 'createRenderPipeline', ( usual ) => function () { started ++; return usual.apply( backend, arguments ); } ) ];
@@ -405,9 +405,8 @@ function collectPipelines( renderer, nonBlocking, isLost, most ) {
 
 			for ( const promise of list === null ? [] : list.slice( length ) ) {
 
-				const entry = { pipeline };
-				building.add( entry );
-				promise.finally( () => building.delete( entry ) );
+				building.add( pipeline );
+				promise.finally( () => { building.delete( pipeline ); if ( unwanted.delete( pipeline ) ) backend.destroyPipeline( pipeline ); } );
 
 			}
 
@@ -426,27 +425,28 @@ function collectPipelines( renderer, nonBlocking, isLost, most ) {
 
 	);
 
-	const collector = {
+	// When a pipeline is deleted before it is ready, three.js goes on asking for it in every frame, and stops with an error when the context
+	// is lost. So that has to wait.
+
+	const deleteAtOnce = replace( backend, 'destroyPipeline', ( usual ) => function ( pipeline ) {
+
+		if ( building.has( pipeline ) ) unwanted.add( pipeline ); else usual.call( backend, pipeline );
+
+	} );
+
+	return {
 
 		nonBlocking,
 		started: () => started,
-
-		busy() {
-
-			// three.js never resolves the promise of a pipeline that was thrown away before it was ready
-
-			for ( const entry of building ) if ( entry.pipeline.usedTimes === 0 ) building.delete( entry );
-			return building.size;
-
-		},
-
+		busy: () => building.size,
 		begin( set, usualChoice ) { [ objects, drawn, leftOut, limited ] = [ set, new Set(), new Set(), usualChoice === false ]; },
 		end() { objects = new Set(); return { drawn, leftOut }; },
 
 		async stop() {
 
 			for ( const f of undo ) f();
-			while ( collector.busy() > 0 && isLost() === false ) await nextFrame();
+			while ( building.size > 0 && isLost() === false ) await nextFrame();
+			deleteAtOnce();
 			if ( links === null ) return;
 			backend.parallel = parallel;
 			if ( prepared === false ) links.stop();
@@ -454,8 +454,6 @@ function collectPipelines( renderer, nonBlocking, isLost, most ) {
 		}
 
 	};
-
-	return collector;
 
 }
 

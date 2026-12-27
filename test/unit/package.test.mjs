@@ -46,7 +46,7 @@ after( () => fs.rmSync( temp, { recursive: true, force: true, maxRetries: 10, re
 test( 'only files that users need are packed, and nothing private', () => {
 
 	const files = fs.readdirSync( installed, { recursive: true } ).map( ( name ) => name.replaceAll( '\\', '/' ) ).filter( ( name ) => fs.statSync( path.join( installed, name ) ).isFile() );
-	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
+	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/(cli\/)?[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
 	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
 	assert( files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) < 300 * 1024, 'too large' );
 	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
@@ -72,6 +72,14 @@ test( 'can be imported without a browser, as in server-side rendering', () => {
 
 	const code = 'import * as a from "stutterscope"; import * as b from "stutterscope/three-warmup"; console.log( Object.keys( a ).join(), Object.keys( b ).join() );';
 	assert.equal( succeed( [ '--input-type=module', '-e', code ] ).trim(), 'diagnose,paceFrames,showPanel nonBlockingLinks,warmUp' );
+
+} );
+
+test( 'the library uses nothing that can send or store data, as promised in SECURITY.md', () => {
+
+	const files = [ 'dist/stutterscope.js', ...fs.readdirSync( path.join( installed, 'src' ) ).filter( ( name ) => name.endsWith( '.js' ) ).map( ( name ) => 'src/' + name ) ];
+	const risky = /\b(fetch|sendBeacon|importScripts|import|eval)\s*\(|\b(XMLHttpRequest|WebSocket\w*|WebTransport|EventSource|RTCPeerConnection|Worker|Image|localStorage|sessionStorage|indexedDB|caches|cookie\w*|innerHTML|src|href)\b/;
+	for ( const name of files ) assert.doesNotMatch( read( name ).replace( /\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '' ), risky, name ); // without the comments
 
 } );
 

@@ -1,0 +1,50 @@
+name: Wrong answer or other bug
+description: stutterscope names the wrong cause, does not work, or disturbs the game.
+labels: [ bug ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everybody can read this. Take out addresses and names that are private, also from the output below.
+        **Security problem?** Do not use this form, see [SECURITY.md](https://github.com/divyaman777/stutterscope/blob/main/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong?
+      description: For a wrong answer, say what the real cause is and how you know it, for example from a CPU profile.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: All of what the command prints with `--json`. If you use the panel, press "Copy full report" and paste the text.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and its version
+      placeholder: Firefox 162
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: Operating system and graphics chip
+      placeholder: Windows 11, NVIDIA GeForce RTX 4060
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of stutterscope
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: page
+    attributes:
+      label: Where can we see it ourselves?
+      description: The address of the game, or best of all a small page that shows the problem.

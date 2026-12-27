@@ -1,0 +1,38 @@
+# Contributing
+
+## Reporting a mistake
+
+The most useful report is a **wrong answer**: stutterscope names one cause, and you know that it is another one. Use the [bug report form](https://github.com/divyaman777/stutterscope/issues/new/choose). A good report has:
+
+- all of the output of the command with `--json`, or the text of "Copy full report" from the panel
+- the browser, the operating system and the graphics chip
+- how you know the real cause, for example from a CPU profile
+- a page where we can see it. Best of all is a small one that shows only this problem
+
+## Setting up
+
+You need [Node.js](https://nodejs.org) 22 or newer.
+
+```
+npm ci
+npm test
+```
+
+## Tests
+
+| Command | What it checks | What it needs |
+|---|---|---|
+| `npm test` | The calculations, in a simulated browser with exact times. The types. The package as users get it | Nothing else. A few seconds |
+| `npm run test:cli` | The command | Chrome |
+| `npm run test:browser -- chrome details.html --hidden` | Details in a real browser that do not depend on time. Also with `edge` or `firefox` | That browser |
+| `npm run test:browser -- chrome all` | Right answers for pages with a known problem | That browser, a graphics chip, a visible window, and nobody using the computer meanwhile |
+
+GitHub runs the first three for every change. The last one measures time, so it needs a real computer. Run it before you change how something is measured.
+
+## Rules
+
+1. **First a failing test.** Write a test that fails because of the mistake, then correct the code. A test that has never failed proves nothing.
+2. Run a new test five times. One that fails now and then is worse than none.
+3. After a change in `src`, run `npm run build` and commit `dist/stutterscope.js` as well: people copy that file from here. `npm test` fails if it is out of date.
+4. Every number in the documentation comes from a measurement. Say on which computer and in which browser, how often you repeated it, and what went wrong.
+5. The library works without other packages, and in every browser that has WebGL. If a browser lacks a function, the library says what it cannot know instead of guessing.

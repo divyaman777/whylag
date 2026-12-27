@@ -13,7 +13,7 @@ export class Problem extends Error {
 
 export const HELP = `stutterscope says why a WebGL or WebGPU game stutters.
 
-  npx stutterscope <address or file> [options]
+  stutterscope <address or file> [options]
 
 It opens the game in a new window of a browser on this computer, with an empty
 profile. Play the game, then read the answer here. If the GPU may be the limit, a
@@ -29,8 +29,8 @@ test of a few seconds at the end finds out what keeps it busy.
   --help, --version
 
 Examples
-  npx stutterscope localhost:5173
-  npx stutterscope https://example.com/game --skip 10 --browser firefox
+  stutterscope localhost:5173
+  stutterscope https://example.com/game --skip 10 --browser firefox
 
 Ctrl+C ends the recording early and prints the answer. A second Ctrl+C quits.
 

@@ -9,7 +9,13 @@ import { refuseUpdate } from '../../src/cli/firefox.js';
 
 const here = import.meta.dirname, windows = process.platform === 'win32', skip = windows && 'on Windows a script cannot stand in for a program';
 
-const run = ( mode, { program = path.join( here, 'fake-browser.mjs' ), args = [ '--seconds', '3' ], env = {} } = {} ) => {
+// The command only starts what looks like a browser
+
+const made = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ), chrome = path.join( made, 'chrome' );
+if ( windows === false ) fs.symlinkSync( path.join( here, 'fake-browser.mjs' ), chrome );
+test.after( () => fs.rmSync( made, { recursive: true } ) );
+
+const run = ( mode, { program = chrome, args = [ '--seconds', '3' ], env = {} } = {} ) => {
 
 	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ); // everything of this run lands here
 	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/stutterscope.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );

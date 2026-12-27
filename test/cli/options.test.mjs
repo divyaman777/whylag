@@ -103,6 +103,8 @@ test( 'why a page did not open, in the words of both browsers', () => {
 	for ( const x of [ 'net::ERR_FILE_NOT_FOUND', 'Error: NS_ERROR_FILE_NOT_FOUND' ] ) says( x, /no such file.*snap store/ );
 	says( 'net::ERR_INVALID_AUTH_CREDENTIALS', /asks for a name and a password.*https:\/\/name:password@/, true );
 	says( 'The browser did not answer within 60 seconds (browsingContext.navigate).', /did not answer in time, or it asks for a name and a password/ );
+	for ( const x of [ 'Error: NS_ERROR_PHISHING_URI', 'Error: NS_ERROR_MALWARE_URI', 'Error: NS_ERROR_UNWANTED_URI', 'Error: NS_ERROR_HARMFUL_URI' ] ) says( x, /this browser warns of this page/, true );
+	assert.match( didNotOpen( 'http://localhost:5173/', 'Error: SEC_ERROR_UNKNOWN_ISSUER' ).message, /leads to a page whose certificate is not valid.*give the https address itself/ );
 	says( 404, /answered 404 \(not found\)/, true );
 	says( 500, /answered 500\./, true );
 	says( 'net::ERR_SOMETHING_NEW', /net::ERR_SOMETHING_NEW\./ );

@@ -45,7 +45,7 @@ test( 'without a window, the processor often draws, and nobody has to check a dr
 
 		const { stdout } = run( JSON.stringify( { report: { gpu } } ), { args: [ '--seconds', '1' ] } );
 		assert.equal( stdout.includes( 'the processor did the work of the graphics chip' ), isProcessor, gpu );
-		assert.doesNotMatch( stdout, /graphics driver/ );
+		assert.doesNotMatch( stdout, /hardware acceleration/ );
 
 	}
 

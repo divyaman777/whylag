@@ -132,7 +132,9 @@ async function getsBetter( browser, address, why, { hasWindow, hasCode } ) {
 	while ( Date.now() < end ) {
 
 		await sleep( 0.5 );
-		if ( ( await browser.ask( isFine( new URL( address ).host ) ) ).length > 0 ) return true;
+		const answers = await browser.ask( isFine( new URL( address ).host ) );
+		if ( answers.includes( true ) ) return true;
+		if ( asks && answers.includes( false ) ) return false;
 
 	}
 
@@ -176,11 +178,20 @@ async function record( browser, { seconds, skip, stop, isFirefox } ) {
 	if ( skip > 0 ) await browser.ask( RESET );
 	await wait( seconds, look );
 
-	// If the game stands still just now, that belongs into the answer. It is only known when it goes on.
+	// If the game stands still just now, that belongs into the answer. It is only known when it goes on. After Ctrl+C nobody wants to wait for long.
 
-	let hint = later( 3, `The page does not answer at the moment. It has ${ spell( PATIENCE ) } to go on.` );
-	await look( { force: true, limit: PATIENCE, silent: () => { note ||= `The page has not answered for ${ spell( PATIENCE ) }, so the end is missing here. Its code may be stuck in an endless loop.`; } } );
+	const last = async ( limit ) => {
+
+		let isSilent = false;
+		await look( { force: true, limit, silent: () => { isSilent = true; } } );
+		return isSilent ? `The page has not answered for ${ spell( limit ) }, so the end is missing here. Its code may be stuck in an endless loop.` : '';
+
+	};
+
+	let hint = note === '' ? later( 3, `The page does not answer at the moment. It has ${ spell( PATIENCE ) } to go on. Ctrl+C ends that.` ) : null;
+	const silence = await ( note === '' ? Promise.race( [ last( PATIENCE ), ended.then( () => last( 3 ) ) ] ) : last( 3 ) );
 	clearTimeout( hint );
+	note = [ note, silence ].filter( Boolean ).join( ' ' );
 
 	const drawn = [ ...pages.values() ].filter( ( x ) => x.report.drawnFrames > 0 ).sort( ( a, b ) => b.report.drawnFrames - a.report.drawnFrames );
 	const broken = [ ...pages.values() ].find( ( x ) => x.report.error );

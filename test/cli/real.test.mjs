@@ -159,7 +159,7 @@ for ( const name of names ) {
 			assert.match( x.out, /do not stand for real players/ );
 			assert.match( x.out, /^Graphics: ./m );
 			assert.equal( /the processor did the work of the graphics chip/.test( x.out ), /^Graphics: .*(SwiftShader|llvmpipe|Basic Render)/mi.test( x.out ) );
-			assert.doesNotMatch( x.out, /graphics driver/, 'nobody has to check a driver because this command opens no window' );
+			assert.doesNotMatch( x.out, /hardware acceleration/, 'nobody has to check a driver because this command opens no window' );
 			assert.match( x.out, /frames per second over/ );
 
 		} );
@@ -283,8 +283,11 @@ for ( const name of names ) {
 		} );
 		await t.test( 'an endless loop', async () => {
 
+			// Only Chrome can stop it. In Firefox, the command waits until somebody presses Ctrl+C, or for 30 seconds.
+
+			if ( name === 'firefox' && windows ) return fails( await record( '/loop' ), /The page has not answered for 30 seconds.*endless loop/ );
+			if ( name === 'firefox' ) return fails( await record( '/loop', { during: async ( { child, says } ) => { await says( /does not answer at the moment.*Ctrl\+C/ ); child.kill( 'SIGINT' ); } } ), /Stopped after \d+ seconds\. The page has not answered for 3 seconds.*endless loop/, 130 );
 			const x = await record( '/loop' );
-			if ( name === 'firefox' ) return fails( x, /has not answered for 30 seconds.*endless loop/ ); // only Chrome can stop such a loop
 			plays( x, /\/loop$/ );
 			assert.ok( x.pages[ 0 ].longestFrameMs > 1000, `${ x.pages[ 0 ].longestFrameMs } ms` );
 
@@ -398,6 +401,15 @@ for ( const name of names ) {
 			assert.match( x.pages[ 0 ].notes.join(), /Stopped after \d seconds?\./ );
 
 		} );
+		await t.test( 'Ctrl+C while the game hangs', posix, async () => {
+
+			const x = await record( '/hangs-later', { seconds: 60, during: async ( { child, says } ) => { await says( /Recording/ ); await sleep( 5000 ); child.kill( 'SIGINT' ); } } );
+			plays( x, /hangs-later$/ );
+			assert.ok( x.seconds < 25, `${ x.seconds } s` );
+			if ( name === 'firefox' ) assert.match( x.pages[ 0 ].notes[ 0 ], /^Stopped after \d seconds\. The page has not answered for 3 seconds.*endless loop/ );
+			else assert.ok( x.pages[ 0 ].longestFrameMs > 2000, `${ x.pages[ 0 ].longestFrameMs } ms` );
+
+		} );
 		await t.test( 'Ctrl+C twice quits', posix, async () => {
 
 			// After the first one, the command waits for the last look at a page that hangs
@@ -494,6 +506,12 @@ test( 'a certificate that nobody has signed', async ( t ) => {
 			assert.match( y.pages[ 0 ].address, /foreign\?refused$/ );
 
 		}
+
+		// Development servers often lead from http to https on another port. Firefox can only make an exception for an address that is known before.
+
+		const moved = await run( name, [ `${ server.at }/to?https://localhost:${ secure.port }/game`, '--seconds', '1', '--json' ] );
+		if ( name === 'firefox' ) assert.match( moved.err, /leads to a page whose certificate is not valid.* So give the https address itself\.\n$/ );
+		assert.equal( moved.code, name === 'firefox' ? 1 : 0, moved.err );
 
 		if ( windows ) return; // it does not reach this computer with such an address
 		const z = await run( name, [ `https://[::ffff:127.0.0.1]:${ secure.port }/game`, '--seconds', '1' ] );

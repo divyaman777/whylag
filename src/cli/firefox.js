@@ -90,7 +90,7 @@ export function refuseUpdate( program, { platform = process.platform, env = proc
 const exceptionFor = ( address ) => new Promise( ( resolve ) => {
 
 	const { hostname, port } = new URL( address ), host = hostname.replace( /^\[|\]$/g, '' );
-	const socket = tls.connect( { host: host.endsWith( 'localhost' ) ? 'localhost' : host, port: port || 443, ...( net.isIP( host ) ? {} : { servername: host } ), rejectUnauthorized: false, timeout: 2000 }, () => {
+	const socket = tls.connect( { host: host.endsWith( 'localhost' ) ? 'localhost' : host, port: port || 443, ...( net.isIP( host ) ? {} : { servername: host } ), rejectUnauthorized: false, timeout: 5000 }, () => {
 
 		resolve( `${ hostname }:${ port || 443 }:\tOID.2.16.840.1.101.3.4.2.1\t${ socket.getPeerCertificate().fingerprint256 }\t\n` ); // nsCertOverrideService.cpp
 		socket.destroy();

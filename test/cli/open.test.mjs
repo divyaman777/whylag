@@ -5,14 +5,14 @@ import { didNotOpen } from '../../src/cli/address.js';
 import { open } from '../../src/cli/main.js';
 import { WRONG_PAGE } from '../../src/cli/recorder.js';
 
-/** `pages`: address -> what is wrong there (nothing, words of the browser, or an object from WRONG_PAGE), `fineAfter`: seconds until the game is there. */
-const opening = async ( t, pages, { fineAfter = Infinity, ...how } = {} ) => {
+/** `pages`: address -> what is wrong there (nothing, words of the browser, or an object from WRONG_PAGE), `fineAfter`: seconds until the game is there, `leftAfter`: until the person goes back to the empty page. */
+const opening = async ( t, pages, { fineAfter = Infinity, leftAfter = Infinity, ...how } = {} ) => {
 
 	t.mock.timers.enable( { apis: [ 'setTimeout', 'Date' ] } );
 
 	const seen = [], browser = {
-		go: async ( address ) => { seen.push( address ); if ( typeof pages[ address ] === 'string' ) throw didNotOpen( address, pages[ address ] ); },
-		ask: async ( question ) => question === WRONG_PAGE ? [ pages[ seen.at( - 1 ) ] ].filter( Boolean ) : Date.now() >= 1000 * fineAfter ? [ true ] : []
+		go: async ( address ) => { seen.push( address ); if ( typeof pages[ address ] === 'string' ) throw didNotOpen( address, pages[ address ], { headless: how.hasWindow !== true } ); },
+		ask: async ( question ) => question === WRONG_PAGE ? [ pages[ seen.at( - 1 ) ] ].filter( Boolean ) : Date.now() >= 1000 * leftAfter ? [ false ] : Date.now() >= 1000 * fineAfter ? [ true ] : []
 	};
 
 	let over = false, problem = null;
@@ -69,10 +69,18 @@ test( 'a person gets two minutes to log in, if there is a window', async ( t ) =
 test( 'the browser asks before it opens a public page without https', async ( t ) => {
 
 	const blocked = 'net::ERR_BLOCKED_BY_CLIENT', pages = { 'https://game.example.com/': 'net::ERR_CONNECTION_REFUSED', 'http://game.example.com/': blocked }, hidden = await opening( t, pages );
-	assert.match( hidden.problem, /asks first whether to open it/, 'this is the problem to solve, not the first one' );
+	assert.match( hidden.problem, /asks first whether to open it.*without --headless/, 'this is the problem to solve, not the first one' );
 	assert.equal( hidden.seconds, 0 );
 	assert.equal( ( await opening( t, pages, { hasWindow: true, fineAfter: 110 } ) ).problem, null );
 	assert.equal( ( await opening( t, { 'http://93.184.216.34/': blocked }, { hasWindow: true, fineAfter: 110 } ) ).problem, null );
+
+	const back = await opening( t, pages, { hasWindow: true, leftAfter: 5 } );
+	assert.match( back.problem, /asked first.*nobody opened it in the window/ );
+	assert.ok( back.seconds < 6, `${ back.seconds }` );
+
+	// A login may open an empty window for a moment
+
+	assert.equal( ( await opening( t, { [ http ]: { why: 401, hasCode: false } }, { hasWindow: true, leftAfter: 5 } ) ).seconds, 120 );
 
 	// Chrome uses the same word for its warnings of dangerous pages. Nobody should be asked to open those.
 

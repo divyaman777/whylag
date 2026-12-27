@@ -63,10 +63,11 @@ export const WRONG_PAGE = `( () => {
 	return why >= 400 && document.querySelector( 'canvas' ) === null ? { why, hasCode: document.readyState === 'loading' || [ ...document.scripts ].some( ( x ) => x.src || x.text.trim() ) } : undefined;
 } )()`;
 
-/** Is the game there after all, or at least a good page of its own server? A login can be on another one. */
+/** Is the game there after all, or at least a good page of its own server? A login can be on another one. False if somebody has gone back to the empty page. */
 export const isFine = ( host ) => `( () => {
 	const isGood = location.host === ${ JSON.stringify( host ) } && performance.getEntriesByType( 'navigation' )[ 0 ]?.responseStatus < 400;
 	if ( document.querySelector( 'canvas' ) !== null || ( globalThis.top === globalThis && isGood ) ) return true;
+	if ( globalThis.top === globalThis && location.href === 'about:blank' ) return false;
 } )()`;
 
 /** Can this browser draw games at all? */

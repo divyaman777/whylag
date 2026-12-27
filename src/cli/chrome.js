@@ -170,7 +170,7 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 		refused = null;
 		const { errorText } = await send( 'Page.navigate', { url: address }, { sessionId: page, limit: 60 } );
-		if ( errorText ) throw didNotOpen( address, refused ?? errorText ); // for Chrome, a refusal is only an interruption
+		if ( errorText ) throw didNotOpen( address, refused ?? errorText, { headless } ); // for Chrome, a refusal is only an interruption
 		await send( 'Page.bringToFront', {}, { sessionId: page } ).catch( () => {} ); // else the keyboard stays in the address bar
 
 	};

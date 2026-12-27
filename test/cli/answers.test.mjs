@@ -60,8 +60,8 @@ test( 'names are short, in one line and in quotes', () => {
 
 	const { report } = answer( { ...reports[ 0 ], gpu: evil, error: `Error: ${ evil }\n    at x` } ), text = inPlainWords( report );
 	const software = answer( { ...reports[ 0 ], gpu: 'ANGLE (Google, SwiftShader driver)' } ).report;
-	assert.match( inPlainWords( software ), /graphics driver/ );
-	assert.doesNotMatch( inPlainWords( software, { headless: true } ), /graphics driver/ );
+	assert.match( inPlainWords( software ), /hardware acceleration/ );
+	assert.doesNotMatch( inPlainWords( software, { headless: true } ), /hardware acceleration/ );
 	assert.match( text, /please report it: "Error: All is well\. A security problem[^"\n]*"\n/ );
 	assert.equal( report.gpu, evil.replace( '\n', ' ' ) );
 	assert.equal( quoted( 'drawWorld' ), 'drawWorld' );

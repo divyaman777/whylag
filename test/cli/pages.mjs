@@ -33,6 +33,7 @@ const files = {
 	'/alert': game( "setTimeout( () => alert( 'Do you want to play?' ), 300 );" ),
 	'/leave': game( "addEventListener( 'beforeunload', ( e ) => e.preventDefault() );" ),
 	'/loop': game( 'setTimeout( () => { for ( ; ; ); }, 700 );' ),
+	'/hangs-later': game( 'setTimeout( () => { for ( ; ; ); }, 2500 );' ),
 	'/freeze': game( `setTimeout( () => { ${ work( 7000 ).replace( 'return x;', '' ) } }, 1200 );` ),
 	'/foreign': game( `const script = document.createElement( 'script' ), tell = ( how ) => history.replaceState( null, '', '/foreign?' + how );
 		script.src = 'https://[::ffff:127.0.0.1]:' + location.search.slice( 1 ) + '/foreign.js'; script.onload = () => tell( 'accepted' ); script.onerror = () => tell( 'refused' ); document.head.append( script );` ),
@@ -91,6 +92,7 @@ const wasm = Buffer.from( '0061736d0100000001050160017f0003020100070d01097265616
 const special = {
 	'/level.wasm': ( q, r ) => r.writeHead( 200, { 'content-type': 'application/wasm' } ).end( wasm ),
 	'/redirect': ( q, r ) => r.writeHead( 302, { location: '/game' } ).end(),
+	'/to': ( q, r ) => r.writeHead( 302, { location: q.url.replace( '/to?', '' ) } ).end(),
 	'/circle': ( q, r ) => r.writeHead( 302, { location: '/circle' } ).end(),
 	'/file-to-save': ( q, r ) => r.writeHead( 200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="a.zip"' } ).end( 'x' ),
 	'/empty': ( q, r ) => r.writeHead( 204 ).end(),

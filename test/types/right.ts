@@ -87,6 +87,7 @@ const checkGpu = async (): Promise<void> => {
 	same<GpuTest[ 'main' ], 'pixels' | 'geometry' | 'commands' | 'other' | 'geometry or commands' | null>( true );
 	same<GpuTest[ 'shares' ], { pixels: number; geometry: number | null; commands: number | null; other: number | null }>( true );
 	same<GpuTest[ 'withoutDrawsMs' ], number | null>( true );
+	same<GpuTest[ 'unclear' ], boolean>( true );
 	console.log( test.shares.pixels * test.frameMs, test.withoutPixelsMs, test.oneTriangleMs, test.text );
 	if ( test.shares.geometry !== null ) console.log( `${ Math.round( 100 * test.shares.geometry ) }% shorter without the geometry` );
 

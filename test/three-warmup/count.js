@@ -60,21 +60,42 @@
 	const formats = new WeakMap(); // texture or renderbuffer -> its format
 	const targets = new WeakMap(); // framebuffer -> formats of everything attached to it
 
-	const glState = ( gl ) => ( entry ) => {
+	// Every question to the browser takes a moment, and there would be some fifty for each draw. So the answers are kept until something is
+	// called that can change them.
 
-		const framebuffer = gl.getParameter( gl.FRAMEBUFFER_BINDING ), program = active.get( gl ), attributes = [];
+	const outputs = new WeakMap(); // context -> text about target and blending
+	const layouts = new WeakMap(); // vertex array object, or the context for the usual one -> Map: program -> text about its attributes
+	const arrays = new WeakMap(); // context -> its active vertex array object
+
+	const askOutput = ( gl ) => {
+
+		const framebuffer = gl.getParameter( gl.FRAMEBUFFER_BINDING );
 		const blending = gl.isEnabled( gl.BLEND ) ? [ gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA, gl.BLEND_EQUATION_RGB, gl.BLEND_EQUATION_ALPHA ].map( ( name ) => gl.getParameter( name ) ) : [];
+		return [ framebuffer === null ? 'canvas' : [ ...( targets.get( framebuffer ) || [] ) ].sort().join(), gl.getParameter( gl.COLOR_WRITEMASK ).join(), blending.join() ].join( '|' );
+
+	};
+
+	const askLayout = ( gl, program, entry ) => {
 
 		entry.locations ??= Array.from( { length: gl.getProgramParameter( program, gl.ACTIVE_ATTRIBUTES ) }, ( _, i ) => gl.getAttribLocation( program, gl.getActiveAttrib( program, i ).name ) ).filter( ( i ) => i >= 0 );
 
-		for ( const i of entry.locations ) {
+		return entry.locations.map( ( i ) => {
 
 			const ask = ( name ) => gl.getVertexAttrib( i, name );
-			attributes.push( ask( gl.VERTEX_ATTRIB_ARRAY_ENABLED ) ? [ i, ask( gl.VERTEX_ATTRIB_ARRAY_SIZE ), ask( gl.VERTEX_ATTRIB_ARRAY_TYPE ), ask( gl.VERTEX_ATTRIB_ARRAY_NORMALIZED ), ask( gl.VERTEX_ATTRIB_ARRAY_STRIDE ), ask( gl.VERTEX_ATTRIB_ARRAY_DIVISOR ) ].join() : i );
+			return ask( gl.VERTEX_ATTRIB_ARRAY_ENABLED ) ? [ i, ask( gl.VERTEX_ATTRIB_ARRAY_SIZE ), ask( gl.VERTEX_ATTRIB_ARRAY_TYPE ), ask( gl.VERTEX_ATTRIB_ARRAY_NORMALIZED ), ask( gl.VERTEX_ATTRIB_ARRAY_STRIDE ), ask( gl.VERTEX_ATTRIB_ARRAY_DIVISOR ) ].join() : i;
 
-		}
+		} ).join( ' ' );
 
-		return [ framebuffer === null ? 'canvas' : [ ...( targets.get( framebuffer ) || [] ) ].sort().join(), gl.getParameter( gl.COLOR_WRITEMASK ).join(), blending.join(), attributes.join( ' ' ) ].join( '|' );
+	};
+
+	const glState = ( gl ) => ( entry ) => {
+
+		const program = active.get( gl ), array = gl.bindVertexArray === undefined ? {} : arrays.get( gl ) || gl; // {}: nothing is kept in WebGL 1
+		if ( layouts.has( array ) === false ) layouts.set( array, new Map() );
+		const layout = layouts.get( array );
+		if ( layout.has( program ) === false ) layout.set( program, askLayout( gl, program, entry ) );
+		if ( outputs.has( gl ) === false ) outputs.set( gl, askOutput( gl ) );
+		return `${ outputs.get( gl ) }|${ layout.get( program ) }`;
 
 	};
 
@@ -89,6 +110,11 @@
 		wrap( prototype, 'drawElements', ( gl, [ , n ] ) => draw( gl, n, glState( gl ) ) );
 		wrap( prototype, 'drawArraysInstanced', ( gl, [ , , n, m ] ) => draw( gl, n * m, glState( gl ) ) );
 		wrap( prototype, 'drawElementsInstanced', ( gl, [ , n, , , m ] ) => draw( gl, n * m, glState( gl ) ) );
+
+		for ( const name of [ 'bindFramebuffer', 'deleteFramebuffer', 'framebufferTexture2D', 'framebufferTextureLayer', 'framebufferRenderbuffer', 'enable', 'disable', 'blendFunc', 'blendFuncSeparate', 'blendEquation', 'blendEquationSeparate', 'colorMask' ] ) wrap( prototype, name, ( gl ) => outputs.delete( gl ) );
+		for ( const name of [ 'enableVertexAttribArray', 'disableVertexAttribArray', 'vertexAttribPointer', 'vertexAttribIPointer', 'vertexAttribDivisor' ] ) wrap( prototype, name, ( gl ) => layouts.delete( arrays.get( gl ) || gl ) );
+		wrap( prototype, 'bindVertexArray', ( gl, [ array ] ) => arrays.set( gl, array ) );
+		wrap( prototype, 'deleteVertexArray', ( gl, [ array ] ) => { if ( arrays.get( gl ) === array ) arrays.delete( gl ); } );
 
 		const setFormat = ( gl, target, ...format ) => { const thing = bound( gl, target ); if ( thing !== null ) formats.set( thing, format.join() ); };
 		wrap( prototype, 'texImage2D', ( gl, [ target, , format, a, b, , , type ] ) => { if ( type !== undefined ) setFormat( gl, target, format, type ); } );

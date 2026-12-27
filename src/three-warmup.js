@@ -30,6 +30,9 @@
  *  - switches fog, tone mapping, colour space, the type of shadows, clipping planes or an effect that `frame` does not draw yet,
  *  - changes a material so that it needs `needsUpdate`, or adds objects and materials that `warmUp()` has never seen.
  * Call it again after such a change, behind the next loading screen. What is ready already takes almost no time then.
+ *
+ * `frame` is called many times with a part of the scene. It must only draw. If it draws something only once, like a reflection that is never
+ * updated, let it do that again afterwards.
  */
 
 const COMPLETION_STATUS_KHR = 0x91B1;
@@ -271,7 +274,7 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
 
 	};
 
-	let objects = new Map(), choose = true, drawn = new Set(), leftOut = new Set();
+	let objects = new Set(), choose = true, drawn = new Set(), leftOut = new Set();
 
 	const undo = replace( renderer, 'renderBufferDirect', ( usual ) => function ( camera, scene, geometry, material, object ) {
 
@@ -315,14 +318,14 @@ function collectPrograms( renderer, nonBlocking, isLost ) {
 		started: () => links === null ? 0 : links.started - startedBefore,
 		busy: () => links === null ? 0 : links.busy(),
 
-		begin( map, usualChoice ) {
+		begin( set, usualChoice ) {
 
-			[ objects, choose, drawn, leftOut ] = [ map, usualChoice === false, new Set(), new Set() ];
+			[ objects, choose, drawn, leftOut ] = [ set, usualChoice === false, new Set(), new Set() ];
 			if ( usualChoice ) forget();
 
 		},
 
-		end() { objects = new Map(); return { drawn, leftOut }; },
+		end() { objects = new Set(); return { drawn, leftOut }; },
 
 		async stop() {
 
@@ -363,7 +366,7 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 	if ( links !== null && ! parallel ) backend.parallel = { COMPLETION_STATUS_KHR };
 
 	const building = new Set();
-	let started = 0, objects = new Map(), drawn = new Set(), leftOut = new Set();
+	let started = 0, objects = new Set(), drawn = new Set(), leftOut = new Set();
 
 	const undo = [
 
@@ -410,8 +413,8 @@ function collectPipelines( renderer, nonBlocking, isLost ) {
 
 		},
 
-		begin( map ) { [ objects, drawn, leftOut ] = [ map, new Set(), new Set() ]; },
-		end() { objects = new Map(); return { drawn, leftOut }; },
+		begin( set ) { [ objects, drawn, leftOut ] = [ set, new Set(), new Set() ]; },
+		end() { objects = new Set(); return { drawn, leftOut }; },
 
 		async stop() {
 
@@ -471,7 +474,7 @@ const turns = new WeakMap(); // renderer -> promise for the end of its last warm
  * @param {Object} options
  * @param {WebGLRenderer|WebGPURenderer} options.renderer - The renderer.
  * @param {Scene|Array<Scene>} options.scene - The scene or scenes drawn by `frame`.
- * @param {Function} options.frame - Draws one frame the way the game does.
+ * @param {Function} options.frame - Draws one frame the way the game does, before it returns.
  * @param {Array<Object3D>} [options.extra] - Objects that are added to the first scene later. Their lights are ignored.
  * @param {Function} [options.onProgress] - Called with a number from 0 to 1.
  * @param {number} [options.timeLimit=40000] - Milliseconds. After this the helper stops and tells what is missing.
@@ -479,7 +482,7 @@ const turns = new WeakMap(); // renderer -> promise for the end of its last warm
  * @param {number} [options.inFlight=8] - Shaders the browser gets at the same time.
  * @param {number} [options.pixelRatio=0.05] - Used while warming up, so that the GPU has little to draw. Shaders do not depend on it.
  * @param {boolean} [options.nonBlocking=true] - false: every shader blocks the page while it is built, as three.js does by itself.
- * @return {Promise<Object>} `{ complete, lost, ms, variants, missing, notDrawn, ... }`, `missing` lists the objects that were not finished in time, `notDrawn` those `frame` does not draw at all, `lost` tells that the browser took the graphics device away.
+ * @return {Promise<Object>} What was done and what is missing, see types/three-warmup.d.ts.
  */
 export async function warmUp( options ) {
 
@@ -507,20 +510,21 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 	const start = performance.now(), late = () => performance.now() - start > timeLimit || isLost();
 	const scenes = [ scene ].flat();
 
-	const variants = new Map(); // key -> { key, object, tries, morphs }, everything that is not finished
+	const variants = new Map(); // key -> { key, object, tries }, everything that is not finished
 	const waiting = []; // those that were not drawn yet
 	const active = new Set(); // those that are being drawn
 	const known = new Set(); // keys that are finished
 	const keys = new Map(); // object -> its key
 	const drawnOnce = new Set(); // shadow maps and render bundles the game does not update by itself
 	const ready = [], notDrawn = []; // objects
-	let batch = 1, steps = 0, longestStep = 0, shortestStep = Infinity, checks = 0, checked = false, transmissive = null;
+	let batch = 1, steps = 0, longestStep = 0, shortestStep = Infinity, transmissive = null;
+	let checked = false, repeated = 0, morphs = null; // see below
 
 	// Calls `callback` with the objects set up for the warm-up and puts everything back at once, so the game never notices.
 	// `objects` are to be drawn. Everything else is kept out of the render lists, also what has been added a moment ago.
-	// Returns the objects that are still there, with their keys.
+	// `inUse` is the number of morph targets, -1 leaves them as they are. Returns the objects that are still there, with their keys.
 
-	const prepared = ( objects, callback ) => {
+	const prepared = ( objects, callback, inUse = - 1 ) => {
 
 		const undo = [], found = new Map();
 		const keep = ( object, name ) => { const usual = object[ name ]; undo.push( () => { object[ name ] = usual; } ); };
@@ -562,7 +566,7 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 
 				if ( known.has( key ) === false && variants.has( key ) === false ) {
 
-					const variant = { key, object, tries: 0, morphs: classic && influences ? Math.min( 8, influences.length ) : 0 };
+					const variant = { key, object, tries: 0 };
 					variants.set( key, variant );
 					waiting.push( variant );
 
@@ -582,8 +586,7 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 					if ( object.isInstancedMesh === true && object.count === 0 && object.instanceMatrix.count > 0 ) set( object, 'count', 1 );
 					if ( object.isBatchedMesh === true ) set( object, 'perObjectFrustumCulled', false );
 
-					const variant = objects.get( object );
-					if ( variant !== null && influences ) set( object, 'morphTargetInfluences', influences.map( ( _, i ) => i < variant.morphs ? 0.01 : 0 ) );
+					if ( influences && inUse >= 0 ) set( object, 'morphTargetInfluences', influences.map( ( _, i ) => i < inUse ? 0.01 : 0 ) );
 
 				} else {
 
@@ -639,7 +642,7 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 	};
 
 	if ( classic && renderer.shadowMap.autoUpdate === false ) drawnOnce.add( renderer.shadowMap );
-	prepared( new Map(), () => {} ); // fills the list
+	prepared( new Set(), () => {} ); // fills the list
 
 	const { width, height } = renderer.domElement, usualRatio = renderer.getPixelRatio(), lowRatio = usualRatio * Math.min( 1, Math.max( pixelRatio, 8 / Math.min( width, height ) ) );
 	const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
@@ -650,7 +653,7 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 
 		renderer.setPixelRatio( lowRatio );
 
-		while ( checked === false && checks < 5 && late() === false ) {
+		while ( checked === false && repeated < 5 && late() === false ) {
 
 			// The browser builds shaders and draws in the same thread. So it gets only a few shaders at a time, and nothing is drawn
 			// just to pass the time: that would make the building take longer.
@@ -661,12 +664,15 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 			if ( more ) for ( const variant of waiting.splice( 0, batch ) ) active.add( variant );
 
 			// At last one of each kind is drawn at once, the way the game does it. Everything is ready if nothing new is needed for that.
+			// Old versions of three.js give a shader one attribute for every morph target in use, and some drivers finish it again for each
+			// number of them. So before that, all these numbers are drawn once.
 
-			const check = active.size === 0, objects = new Map( check ? ready.map( ( object ) => [ object, null ] ) : [ ...active ].map( ( variant ) => [ variant.object, variant ] ) );
-			if ( classic && transmissive !== null && objects.has( transmissive ) === false ) objects.set( transmissive, null ); // makes three.js draw everything else once more, with other shaders
+			const check = active.size === 0, objects = new Set( check ? ready : [ ...active ].map( ( { object } ) => object ) );
+			if ( check && morphs === null ) morphs = Math.max( 0, ...ready.map( ( { geometry: { attributes }, morphTargetInfluences: { length } = [] } ) => attributes.morphTarget0 || attributes.morphNormal0 ? Math.min( 8, length ) + 1 : 0 ) );
+			if ( classic && transmissive !== null ) objects.add( transmissive ); // makes three.js draw everything else once more, with other shaders
 
 			collector.begin( objects, check );
-			const before = collector.started(), t = performance.now(), found = prepared( objects, draw );
+			const before = collector.started(), t = performance.now(), found = prepared( objects, draw, check ? morphs - 1 : Infinity );
 			const { drawn, leftOut } = collector.end( found ), isNew = collector.started() > before;
 
 			steps ++;
@@ -674,23 +680,20 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 
 			if ( check ) {
 
-				checks ++;
-				checked = isNew === false && leftOut.size === 0 && variants.size === 0;
+				if ( isNew || leftOut.size > 0 ) repeated ++;
+				else if ( morphs > 0 ) morphs --;
+				else checked = variants.size === 0;
 
 			}
 
 			for ( const variant of active ) {
 
-				const { key, object } = variant, { attributes } = object.geometry;
+				const { key, object } = variant;
 
 				if ( found.get( object ) === key ) { // otherwise it left the scene or got another material
 
 					if ( drawn.has( object ) && leftOut.has( object ) === false ) {
 
-						// Old versions of three.js give the shader an attribute for every morph target in use, some drivers finish it again
-						// for each number of them.
-
-						if ( variant.morphs > 0 && ( attributes.morphTarget0 || attributes.morphNormal0 ) ) { variant.morphs --; continue; }
 						ready.push( object );
 
 					} else {

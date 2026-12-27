@@ -21,8 +21,8 @@ export interface WarmUpOptions<T> {
 	/** The scene, or a list of all scenes that `frame` draws. */
 	scene: ThreeScene<T> | readonly ThreeScene<T>[];
 	/**
-	 * Draws one frame exactly the way the game does, with all passes. It has to draw before it returns, so use `render()` in it and not
-	 * `renderAsync()`. It is called many times.
+	 * Draws one frame exactly the way the game does, with all passes, and does nothing else: it is called many times. It has to draw before
+	 * it returns, so use `render()` in it and not `renderAsync()`.
 	 */
 	frame: () => void | undefined;
 	/** Objects that will be added to the (first) scene later. Lights in them are left out. */
@@ -42,7 +42,10 @@ export interface WarmUpOptions<T> {
 }
 
 export interface WarmUpResult<T> {
-	/** `true`: nothing is left to build for these objects. They can appear in play in any number and at any place. */
+	/**
+	 * `true`: nothing is left to build for these objects, wherever they appear in play. If the game changes its lights, fog or effects later,
+	 * three.js needs other shaders: call `warmUp()` again then.
+	 */
 	complete: boolean;
 	/** `true`: the browser took the graphics device away meanwhile. Call `warmUp()` again when it is back. */
 	lost: boolean;
@@ -50,9 +53,9 @@ export interface WarmUpResult<T> {
 	ms: number;
 	/** How many different kinds of objects were found: another material, another layout of the geometry and so on. */
 	variants: number;
-	/** What was not finished in time: one object of each kind. */
+	/** What was not finished in time: one object of each kind. Empty if only the last check is missing. */
 	missing: T[];
-	/** What `frame` never draws, for example because of its layer or because it is empty: one object of each kind. */
+	/** What `frame` never draws, because of its layer, because it is empty or because the game hides it: one object of each kind. */
 	notDrawn: T[];
 	/** How often `frame` was called, not counting the last time. */
 	steps: number;
@@ -65,10 +68,10 @@ export interface WarmUpResult<T> {
 }
 
 /**
- * Builds all shaders of a game behind the loading screen, so that they do not interrupt the game later. It draws a few objects at a time with
- * the game's own frame function. The scene looks the same before, after and between these steps.
+ * Builds the shaders of a game behind the loading screen, so that they do not interrupt the game later. It draws a few objects at a time with
+ * the game's own frame function and puts everything back at once. If `frame` throws an exception, the warm-up ends with it.
  *
- * Every call to `frame` that throws an exception ends the warm-up with this exception. The scene is put back then as well.
+ * Start the loop of the game after it, and keep the loading screen in front of the canvas until then.
  */
 export function warmUp<T>( options: WarmUpOptions<T> ): Promise<WarmUpResult<T>>;
 

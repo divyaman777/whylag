@@ -7,13 +7,13 @@
 //            kind of target or with blending took as long as the very first one (measured in Chrome, Firefox and Safari).
 //            A WebGPU pipeline contains all that, so there it equals `drawn`.
 //
-// A game that does not stutter because of shaders keeps all of them at 0 while it is played. `COUNT.last()` tells what the last one was,
+// A game that does not stutter because of shaders keeps all of them at 0 while it is played. `COUNT.last` tells what the last one was,
 // `COUNT.simple = true` leaves out `states`, which needs many questions for every draw.
 
 ( () => {
 
 	const names = [ 'built', 'used', 'drawn', 'states' ];
-	const count = globalThis.COUNT = { built: 0, used: 0, drawn: 0, states: 0, last: () => '', simple: false };
+	const count = globalThis.COUNT = { built: 0, used: 0, drawn: 0, states: 0, last: '', simple: false };
 	const known = new WeakMap(); // program or pipeline -> what happened to it already
 	const active = new WeakMap(); // context or pass -> its active program or pipeline
 
@@ -49,7 +49,7 @@
 		const key = state( entry );
 		if ( entry.states.has( key ) ) return;
 		const before = [ ...entry.states ];
-		count.last = () => `${ describe( owner, thing ) } drawn with ${ key }, before with ${ before.join( ' and ' ) || 'nothing' }`;
+		count.last = `${ describe( owner, thing ) } drawn with ${ key }, before with ${ before.join( ' and ' ) || 'nothing' }`;
 		entry.states.add( key );
 		count.states ++;
 
@@ -83,7 +83,7 @@
 		if ( Context === undefined ) continue;
 		const { prototype } = Context, bound = ( gl, target ) => gl.getParameter( target === gl.RENDERBUFFER ? gl.RENDERBUFFER_BINDING : target === gl.TEXTURE_2D ? gl.TEXTURE_BINDING_2D : target === gl.TEXTURE_3D ? gl.TEXTURE_BINDING_3D : target === gl.TEXTURE_2D_ARRAY ? gl.TEXTURE_BINDING_2D_ARRAY : gl.TEXTURE_BINDING_CUBE_MAP );
 
-		wrap( prototype, 'linkProgram', ( gl, [ program ] ) => { count.built ++; count.last = () => describe( gl, program ); add( program ); } );
+		wrap( prototype, 'linkProgram', ( gl, [ program ] ) => { count.built ++; if ( count.simple === false ) count.last = describe( gl, program ); add( program ); } );
 		wrap( prototype, 'useProgram', ( gl, [ program ] ) => use( gl, program ) );
 		wrap( prototype, 'drawArrays', ( gl, [ , , n ] ) => draw( gl, n, glState( gl ) ) );
 		wrap( prototype, 'drawElements', ( gl, [ , n ] ) => draw( gl, n, glState( gl ) ) );

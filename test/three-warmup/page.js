@@ -14,7 +14,7 @@ const test = ( name, run, where = true ) => { if ( where ) tests.push( { name, r
 const same = ( actual, expected, what ) => { if ( Object.is( actual, expected ) === false ) throw new Error( `${ what }: ${ JSON.stringify( actual ) } instead of ${ JSON.stringify( expected ) }` ); };
 const check = ( value, what ) => { if ( ! value ) throw new Error( what ); };
 const numbers = ( { built, used, drawn, states } ) => `${ built } built, ${ used } used, ${ drawn } drawn, ${ states } states`;
-const nothing = ( count, what ) => { for ( const [ name, value ] of Object.entries( count ) ) if ( value !== 0 ) throw new Error( `${ what }, shaders for the first time: ${ numbers( count ) } (${ name }). The last one: ${ COUNT.last() }` ); };
+const nothing = ( count, what ) => { for ( const [ name, value ] of Object.entries( count ) ) if ( value !== 0 ) throw new Error( `${ what }, shaders for the first time: ${ numbers( count ) } (${ name }). The last one: ${ COUNT.last }` ); };
 
 const samePictures = ( a, b ) => {
 
@@ -92,7 +92,7 @@ async function without( name, options = {}, prepare = () => {} ) {
 		// objects, like in the pre-pass of this game, and a broken shader with WebGPU, which makes the whole first frame invalid. A warm-up
 		// has drawn frames already, so the game has to do the same here.
 
-		if ( ( old && options.passes ) || ( kind === 'webgpu' && name === 'broken' ) ) { await nextFrame(); game.frame(); }
+		if ( ( old && options.passes ) || ( kind === 'webgpu' && name === 'broken' ) ) { await nextFrame(); game.frame(); await game.renderer.backend?.device.queue.onSubmittedWorkDone(); }
 
 		const { pictures } = await playAll( game );
 		references.set( name, { pictures, count: COUNT.since( before ) } );

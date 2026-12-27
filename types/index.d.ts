@@ -10,7 +10,8 @@
  * - `upload`: copying data to the GPU
  * - `script`: the page's own JavaScript
  * - `gpu`: the GPU could not keep up
- * - `idle`: nothing was busy, something limits the frame rate: the browser, the screen or the game
+ * - `idle`: nothing was busy with the game, so something else limits the frame rate: the browser, the screen, the game itself, or HTML effects
+ *   of the page such as `backdrop-filter`
  * - `outside`: the page was busy outside its frame function: timers, loading, garbage collection, other programs
  */
 export type Cause = 'shader' | 'building' | 'pipeline' | 'read' | 'upload' | 'script' | 'gpu' | 'idle' | 'outside';
@@ -33,7 +34,7 @@ export interface CauseShare {
 	fix: string;
 	/** Something that happened in the same frames: look there first. Empty if there is nothing to add. */
 	hint: string;
-	/** The browser functions in which the page spent this time or waited for the GPU, with milliseconds. Empty if there are none to name. */
+	/** The browser functions, five at most, in which the page spent this time or waited for the GPU, with milliseconds. Empty if there are none to name. */
 	calls: Record<string, number>;
 	/** Only for `gpu`: what the page itself did meanwhile, and for how long per frame. That is the next limit. `null`: nothing to tell. */
 	next: { cause: Cause; frameMs: number } | null;
@@ -104,7 +105,7 @@ export interface Report {
 	gpu: string;
 	/** Size of the picture in pixels. `null` if unknown. */
 	canvas: [ width: number, height: number ] | null;
-	/** Last result of `testGpu()`. `null` if it has not run. */
+	/** Last result of `testGpu()`. `null` if it has not run since the start or the last `reset()`. */
 	gpuTest: GpuTest | null;
 	/** An error in stutterscope itself. The game goes on, but the recording ended there. `null`: there was none. */
 	error: string | null;
@@ -130,7 +131,7 @@ export interface Frame {
 	gpuLagMs: number | null;
 }
 
-/** What keeps the GPU busy. */
+/** What makes the pictures slow, the answer of `testGpu()`. */
 export interface GpuTest {
 	/** How long one picture takes if everything is drawn as usual, in milliseconds. */
 	frameMs: number;
@@ -166,6 +167,8 @@ export interface GpuTest {
 	shares: { effects: number | null; pixels: number; geometry: number | null; commands: number | null; compositing: number | null; other: number | null };
 	/** The result in plain words. */
 	text: string;
+	/** The numbers behind the answer, for bug reports. What is in it can change with any version. */
+	measured: Record<string, unknown>;
 }
 
 export interface DiagnoseOptions {
@@ -181,7 +184,7 @@ export interface DiagnoseOptions {
 export interface GpuTestOptions {
 	/** How often the steps are repeated, up to twice as often if the times change too much to tell. Default: 2 */
 	rounds?: number | undefined;
-	/** Length of one step. Default: 0.5 */
+	/** Length of one step. It is longer in a slow game, because 8 frames are needed. Default: 0.5 */
 	seconds?: number | undefined;
 }
 
@@ -196,10 +199,10 @@ export interface Scope {
 	/**
 	 * Finds out what makes the pictures slow, by leaving work out: the game is drawn normally, without the HTML effects of the page, with
 	 * almost no pixels, and with one triangle per draw call as well. If that does not explain it, also without any draw call, and without a new
-	 * picture for the browser to show. Takes 4 to 8 seconds, longer if the game is very slow or if the times change much. The picture is wrong
-	 * meanwhile, and parts that the game draws only once can stay wrong until the page is loaded again.
+	 * picture for the browser to show. Takes up to ten seconds, longer if the game is very slow or if the times change much. The picture is
+	 * wrong meanwhile, and parts that the game draws only once can stay wrong until the page is loaded again.
 	 *
-	 * The promise fails if the game does not draw during the test, for example in a hidden tab.
+	 * The promise fails if the game does not draw during the test, for example in a hidden tab, and after `stop()`.
 	 */
 	testGpu: ( options?: GpuTestOptions ) => Promise<GpuTest>;
 	/** Forgets everything so far and goes on recording. */
@@ -233,7 +236,7 @@ export interface Panel {
 export function showPanel( options?: PanelOptions ): Panel;
 
 export interface PacingOptions {
-	/** So many frames may wait for the GPU. Default: 2 */
+	/** So many frames may wait for the GPU at most. While two are enough to keep it busy, it is two. Default: 3 */
 	maxFrames?: number | undefined;
 }
 

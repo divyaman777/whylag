@@ -215,7 +215,8 @@ for ( const name of names ) {
 			const home = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope-test-' ) ), file = `stutterscope-test-${ Math.random() }.zip`, isLinux = process.platform === 'linux'; // the others do not ask HOME where the downloads are
 			folders.add( home );
 			plays( await record( `/saves?${ file }`, { seconds: 2, env: isLinux && name !== 'firefox' ? { HOME: home } : {} } ), /saves/ );
-			const found = [ ...fs.readdirSync( home, { recursive: true } ), ...[ os.homedir(), path.join( os.homedir(), 'Downloads' ) ].flatMap( ( x ) => { try { return fs.readdirSync( x ); } catch { return []; } } ) ].filter( ( x ) => x.includes( file ) );
+			const found = fs.readdirSync( home, { recursive: true } ).filter( ( x ) => x.includes( file ) );
+			for ( const x of [ os.homedir(), path.join( os.homedir(), 'Downloads' ) ] ) if ( fs.existsSync( path.join( x, file ) ) ) found.push( x ); // the real folders of this person are nobody's business, so only this one name is looked for
 			fs.rmSync( home, { recursive: true } );
 			assert.deepEqual( found, [] );
 

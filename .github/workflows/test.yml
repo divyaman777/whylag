@@ -32,8 +32,6 @@ jobs:
             browsers: chrome,edge,firefox
     runs-on: ${{ matrix.system }}
     timeout-minutes: 15
-    env:
-      STUTTERSCOPE_BROWSERS: ${{ matrix.browsers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,15 +42,19 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
 
-      # Real browsers only once per system. If one of them fails, the others are still tested.
+      # Real browsers, only once per system. If one of them fails, the others are still tested.
 
-      - name: Test the command in real browsers
+      - name: The library in Chrome
         if: matrix.node == 24
-        run: ${{ matrix.screen }} npm run test:cli
-      - name: Test the library in real browsers
+        run: ${{ matrix.screen }} node test/run.mjs chrome details.html --hidden
+      - name: The library in Firefox
         if: matrix.node == 24 && !cancelled()
-        shell: bash
-        run: |
-          failed=0
-          for browser in ${STUTTERSCOPE_BROWSERS//,/ }; do ${{ matrix.screen }} node test/run.mjs $browser details.html --hidden || failed=1; done
-          exit $failed
+        run: ${{ matrix.screen }} node test/run.mjs firefox details.html --hidden
+      - name: The library in Edge
+        if: matrix.node == 24 && runner.os == 'Windows' && !cancelled()
+        run: node test/run.mjs edge details.html --hidden
+      - name: The command in ${{ matrix.browsers }}
+        if: matrix.node == 24 && !cancelled()
+        run: ${{ matrix.screen }} npm run test:cli
+        env:
+          STUTTERSCOPE_BROWSERS: ${{ matrix.browsers }}

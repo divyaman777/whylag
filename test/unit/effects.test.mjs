@@ -43,6 +43,9 @@ test( 'names the three largest kinds, with nothing in the names that a class can
 	browser.addElement( { names: 'one\u001b[31m<b>', style: blur, box: [ 0, 0, 500, 500 ] } );
 	assert.equal( nameEffects( findEffects() ), '32 × div.layer (backdrop-filter), div.one[31mb (backdrop-filter)' );
 	browser.addElement( { names: 'x'.repeat( 100 ), style: blur, box: [ 0, 0, 400, 400 ] } );
+	browser.addElement( { tag: 'my-\u{1F600}part', id: 'hud<i>', style: blur, box: [ 0, 0, 600, 600 ] } );
+	assert.match( nameEffects( findEffects() ), /^32 × div\.layer \(backdrop-filter\), my-part#hudi \(backdrop-filter\), / );
+	browser.elements.pop();
 	for ( const name of [ 'a', 'b' ] ) browser.addElement( { names: name, style: blur, box: [ 0, 0, 30, 30 ] } );
 	assert.equal( nameEffects( findEffects() ), `32 × div.layer (backdrop-filter), div.one[31mb (backdrop-filter), div.${ 'x'.repeat( 40 ) } (backdrop-filter) and 2 more kinds` );
 

@@ -70,7 +70,8 @@ export async function openPage( name, page, onLine, { visible = false, silence =
 
 	const args = {
 
-		chrome: [ `--user-data-dir=${ profile }`, '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--use-mock-keychain', '--disable-component-update', '--disable-updater-scheduler', '--mute-audio', '--ignore-gpu-blocklist',
+		chrome: [ `--user-data-dir=${ profile }`, '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--use-mock-keychain', '--disable-component-update', '--disable-updater-scheduler', '--disable-default-apps',
+			'--disable-features=MacAppCodeSignClone', '--disable-backgrounding-occluded-windows', '--mute-audio', '--ignore-gpu-blocklist',
 			'--enable-unsafe-swiftshader', ...( visible ? [ '--window-position=0,0', '--window-size=1920,1080' ] : [ '--headless=new', ...( linux ? [ '--use-angle=gl-egl' ] : [] ) ] ),
 			...( webgpu ? [ '--enable-unsafe-webgpu', ...( linux ? [ '--enable-features=Vulkan', ...( visible ? [] : [ '--disable-vulkan-surface' ] ) ] : [] ) ] : [] ), ...( env.BROWSER_FLAGS || '' ).split( ' ' ).filter( Boolean ), url ],
 		firefox: [ '--no-remote', '--new-instance', '--profile', profile, ...( visible ? [ '--width', '1920', '--height', '1080' ] : [ '--headless' ] ), url ],
@@ -79,6 +80,7 @@ export async function openPage( name, page, onLine, { visible = false, silence =
 	}[ name ];
 
 	const preferences = { 'browser.shell.checkDefaultBrowser': false, 'browser.aboutwelcome.enabled': false, 'browser.preonboarding.enabled': false, 'termsofuse.bypassNotification': true, 'browser.startup.homepage_override.mstone': 'ignore', 'datareporting.policy.dataSubmissionEnabled': false,
+		'app.update.lastUpdateTime.background-update-timer': Math.floor( Date.now() / 1000 ), // or it looks for updates of the installed Firefox after two minutes
 		...( webgpu ? { 'dom.webgpu.enabled': true, 'gfx.webgpu.ignore-blocklist': true } : {} ) }; // off by default on Linux
 	if ( name === 'firefox' ) fs.writeFileSync( path.join( profile, 'user.js' ), Object.entries( preferences ).map( ( [ key, value ] ) => `user_pref( "${ key }", ${ JSON.stringify( value ) } );\n` ).join( '' ) );
 
@@ -96,11 +98,18 @@ export async function openPage( name, page, onLine, { visible = false, silence =
 	const close = async () => {
 
 		for ( const signal of signals ) process.off( signal, stopped );
+
+		// Chrome keeps its lock in a second folder, in the system's temporary folder, and leaves it there when it is stopped. A link leads there.
+
+		let lock = null;
+		try { lock = path.dirname( fs.readlinkSync( path.join( profile, 'SingletonSocket' ) ) ); } catch { /* Windows and other browsers have none */ }
+
 		try { if ( platform === 'win32' ) browser.kill(); else process.kill( - browser.pid ); } catch { /* it is closed already */ }
 		server.closeAllConnections();
 		server.close();
 		await wait( 1000 );
 		fs.rmSync( profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 } );
+		if ( lock !== null && fs.existsSync( lock ) && fs.readdirSync( lock ).every( ( file ) => file.startsWith( 'Singleton' ) ) ) fs.rmSync( lock, { recursive: true } );
 
 	};
 

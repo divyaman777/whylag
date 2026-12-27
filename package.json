@@ -11,16 +11,28 @@
   "homepage": "https://github.com/divyaman777/stutterscope#readme",
   "bugs": "https://github.com/divyaman777/stutterscope/issues",
   "type": "module",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
   "exports": {
-    ".": "./src/index.js",
-    "./three-warmup": "./src/three-warmup.js",
-    "./console": "./dist/stutterscope.js"
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./three-warmup": {
+      "types": "./types/three-warmup.d.ts",
+      "default": "./src/three-warmup.js"
+    },
+    "./console": {
+      "types": "./types/console.d.ts",
+      "default": "./dist/stutterscope.js"
+    }
   },
   "bin": {
     "stutterscope": "bin/stutterscope.mjs"
   },
   "files": [
     "src",
+    "types",
     "dist",
     "bin/stutterscope.mjs",
     "AI-GUIDE.md"

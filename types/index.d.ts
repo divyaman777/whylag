@@ -1,0 +1,198 @@
+// Types for stutterscope. Written by hand, because the code itself is plain JavaScript (in ../src).
+
+/**
+ * Where the time went:
+ *
+ * - `shader`: the page waited for shaders
+ * - `building`: the browser was building shaders while the page itself did nothing
+ * - `pipeline`: the page waited while creating WebGPU pipelines
+ * - `read`: the page waited for an answer from the GPU
+ * - `upload`: copying data to the GPU
+ * - `script`: the page's own JavaScript
+ * - `gpu`: the GPU could not keep up
+ * - `idle`: nothing was busy, something limits the frame rate: the browser, the screen or the game
+ * - `outside`: the page was busy outside its frame function: timers, loading, garbage collection, other programs
+ */
+export type Cause = 'shader' | 'building' | 'pipeline' | 'read' | 'upload' | 'script' | 'gpu' | 'idle' | 'outside';
+
+/** One cause and how much time it took. */
+export interface CauseShare {
+	cause: Cause;
+	/** Its part of the time, from 0 to 1. */
+	share: number;
+	/** Its time in milliseconds, all frames together. */
+	ms: number;
+	/** Number of frames in which it was the largest cause. */
+	frames: number;
+	/** The cause in plain words. */
+	what: string;
+	/** What usually helps. */
+	fix: string;
+	/** Something that happened in the same frames: look there first. Empty if there is nothing to add. */
+	hint: string;
+}
+
+/** What was recorded, in numbers. All lengths are in milliseconds. */
+export interface Report {
+	/** The cause that matters most: the first one of `otherCauses` if `steady` is true, of `causes` if not. `null`: nothing was too slow. */
+	main: Cause | null;
+	/** `true`: the game is slow all the time, see `otherCauses`. `false`: only single frames are slow, see `causes`. */
+	steady: boolean;
+	/** Length of the recording. Time in a hidden tab does not count. */
+	seconds: number;
+	/** Number of frames. */
+	frames: number;
+	/** Frames that drew something. */
+	drawnFrames: number;
+	/** Frames that drew something outside a `requestAnimationFrame` callback, for example in a timer. */
+	drawnOutside: number;
+	/** Frames per second, on average. */
+	fps: number;
+	/** Middle value of all frame lengths. */
+	usualFrameMs: number;
+	longestFrameMs: number;
+	/** Number of frames that took longer than the option `slow`. */
+	slowFrames: number;
+	/** Length of all slow frames together. */
+	slowMs: number;
+	/** Where the time of the slow frames went, the largest cause first. */
+	causes: CauseShare[];
+	/** Average length of the other frames. */
+	otherFrameMs: number;
+	/** Where the time of the other frames went, the largest cause first. Empty if they were fast enough, see the option `low`. */
+	otherCauses: CauseShare[];
+	/** Shader programs or pipelines built since the start or the last `reset()`, also if `seconds` was given. */
+	shadersBuilt: number;
+	/** How many of them had the same text as an earlier one. Only counted in WebGL. */
+	shadersBuiltTwice: number;
+	/** Frames in which shaders were built. */
+	framesWithBuilds: number;
+	/** Most data sent to the GPU in one frame. 1 MiB is 1,048,576 bytes. */
+	mostUploadedMiB: number;
+	/** Draw calls in a usual frame: the middle value of all frames that drew something. */
+	drawCalls: number;
+	/** Vertices in a usual frame, counted the same way. */
+	vertices: number;
+	/** How long the GPU needed to finish a frame it had been given, middle value. `null` if the browser cannot tell. */
+	gpuLagMs: number | null;
+	/** `false`: nothing was drawn, or the browser cannot tell when the GPU has finished (WebGL 1). */
+	gpuMeasured: boolean;
+	/** Name of the graphics chip. Empty if unknown. */
+	gpu: string;
+	/** Size of the picture in pixels. `null` if unknown. */
+	canvas: [ width: number, height: number ] | null;
+	/** Last result of `testGpu()`. `null` if it has not run. */
+	gpuTest: GpuTest | null;
+}
+
+/** One recorded frame. */
+export interface Frame {
+	/** When it started, in milliseconds. The same clock as `performance.now()`. */
+	start: number;
+	/** Its length in milliseconds. */
+	ms: number;
+	/** Where this time went. All parts together are `ms`. */
+	parts: Record<Cause, number>;
+	drawCalls: number;
+	vertices: number;
+	/** Bytes sent to the GPU. */
+	uploadedBytes: number;
+	shadersBuilt: number;
+	/** How long the GPU needed to finish it, in milliseconds. `null` if unknown. */
+	gpuLagMs: number | null;
+}
+
+/** What keeps the GPU busy. */
+export interface GpuTest {
+	/** How long the GPU works on a normal frame, in milliseconds. */
+	frameMs: number;
+	/** The same with almost no pixels to fill. */
+	withoutPixelsMs: number;
+	/** The same with almost no pixels and only one triangle per draw call. */
+	oneTriangleMs: number;
+	/** What takes the most time: filling the pixels, the geometry, or the draw calls themselves. `null`: no clear answer. */
+	main: 'pixels' | 'geometry' | 'commands' | null;
+	/** How much of the time each of them takes, from 0 to 1. */
+	shares: { pixels: number; geometry: number; commands: number };
+	/** The result in plain words. */
+	text: string;
+}
+
+export interface DiagnoseOptions {
+	/** Frames longer than this many milliseconds count as slow. Default: 50 */
+	slow?: number | undefined;
+	/** If the other frames take longer than this many milliseconds on average, the report explains them as well. Default: 20 */
+	low?: number | undefined;
+}
+
+export interface GpuTestOptions {
+	/** How often the three steps are repeated. Default: 2 */
+	rounds?: number | undefined;
+	/** Length of one step. Default: 0.5 */
+	seconds?: number | undefined;
+}
+
+/** The running recorder. */
+export interface Scope {
+	/** The answer in numbers. `seconds`: only the last part of the recording. */
+	report: ( seconds?: number ) => Report;
+	/** The answer in plain words, several lines. `seconds`: only the last part of the recording. */
+	text: ( seconds?: number ) => string;
+	/** Every recorded frame, the oldest first. `seconds`: only the last part of the recording. */
+	frames: ( seconds?: number ) => Frame[];
+	/**
+	 * Finds out what keeps the GPU busy, by leaving work out: the game is drawn normally, then with almost no pixels, then with one
+	 * triangle per draw call as well. Takes about 3 seconds. The picture is wrong meanwhile, and parts that the game draws only once
+	 * can stay wrong until the page is loaded again.
+	 *
+	 * The promise fails if the game does not draw during the test, for example in a hidden tab.
+	 */
+	testGpu: ( options?: GpuTestOptions ) => Promise<GpuTest>;
+	/** Forgets everything so far and goes on recording. */
+	reset: () => void;
+	/** Ends the recording and puts the functions of the browser back. */
+	stop: () => void;
+}
+
+/**
+ * Starts to record why the game stutters. Call it in the page, or in the worker that draws. A second call returns the running recorder.
+ *
+ *     const scope = diagnose();
+ *     // ...play...
+ *     console.log( scope.text() );
+ */
+export function diagnose( options?: DiagnoseOptions ): Scope;
+
+export interface PanelOptions extends DiagnoseOptions {
+	/** How far the panel looks back. Default: 20 */
+	seconds?: number | undefined;
+}
+
+export interface Panel {
+	/** The running recorder. */
+	scope: Scope;
+	/** Removes the panel and ends the recording. */
+	close: () => void;
+}
+
+/** Shows the answer on top of the page and refreshes it every two seconds. */
+export function showPanel( options?: PanelOptions ): Panel;
+
+export interface PacingOptions {
+	/** So many frames may wait for the GPU. Default: 2 */
+	maxFrames?: number | undefined;
+}
+
+export interface Pacing {
+	/** How often the game loop was held back so far. */
+	readonly skipped: number;
+	/** Puts the functions of the browser back. */
+	stop: () => void;
+}
+
+/**
+ * Keeps the queue of the GPU short, so that the game reacts faster when the GPU is too slow. Call it before the game starts its loop.
+ *
+ * It does not make the GPU faster. It needs WebGL 2 or WebGPU.
+ */
+export function paceFrames( options?: PacingOptions ): Pacing;

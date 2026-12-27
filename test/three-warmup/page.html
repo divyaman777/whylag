@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>three.js warm-up tests</title>
+<!-- ?kind=r128|webgl|webgl2|webgpu [&only=text in the name of a test] [&run=timing] [&root=folder with another version of three.js] -->
+<script src="count.js"></script>
+<script>
+	const query = new URLSearchParams( location.search ), kind = query.get( 'kind' ) || 'webgl';
+	const root = query.get( 'root' ) || `/node_modules/${ kind === 'r128' ? 'three-r128' : 'three' }/`;
+	const send = ( line ) => fetch( '/result', { method: 'POST', body: JSON.stringify( line ) } );
+	addEventListener( 'error', ( event ) => send( { name: 'page', error: `${ event.message } ${ event.filename }:${ event.lineno }` } ) );
+	addEventListener( 'unhandledrejection', ( event ) => send( { name: 'page', error: String( event.reason?.stack || event.reason ) } ) );
+	const map = document.createElement( 'script' );
+	map.type = 'importmap';
+	map.textContent = JSON.stringify( { imports: {
+		three: root + ( kind === 'webgl' ? 'build/three.module.js' : 'build/three.webgpu.js' ),
+		'three/webgpu': root + 'build/three.webgpu.js', 'three/tsl': root + 'build/three.tsl.js', 'three/addons/': root + 'examples/jsm/'
+	} } );
+	document.head.append( map );
+</script>
+<script type="module">
+	await import( query.get( 'run' ) === 'timing' ? './timing.js' : './page.js' );
+</script>

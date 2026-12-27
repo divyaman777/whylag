@@ -87,7 +87,7 @@ export interface Report {
 	drawCalls: number;
 	/** Vertices in a usual frame, counted the same way. */
 	vertices: number;
-	/** How long after the page had ordered a picture the GPU finished it, middle value. `null` if the browser cannot tell. */
+	/** How long after the page had ordered a picture the GPU finished it, middle value. `null` if unknown, for example in WebGL 1. */
 	gpuLagMs: number | null;
 	/** `false`: nothing was drawn, or the browser cannot tell when the GPU has finished (WebGL 1). */
 	gpuMeasured: boolean;

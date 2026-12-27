@@ -145,13 +145,30 @@ test( 'also when the page prepared the context itself', () => whole( 'plain', {}
 test( 'also with every shader blocking the page', () => whole( 'plain', {}, { helper: { nonBlocking: false } } ) );
 test( 'also with WebGL 1', () => whole( 'webgl1', { renderer: { context: 'webgl' } } ), old );
 
-test( 'also without KHR_parallel_shader_compile', async () => {
+const withoutExtension = async ( callback ) => {
 
 	const { prototype } = WebGL2RenderingContext, { getExtension } = prototype;
 	prototype.getExtension = function ( name ) { return name === 'KHR_parallel_shader_compile' ? null : getExtension.call( this, name ); };
-	try { return await whole( 'plain' ); } finally { prototype.getExtension = getExtension; }
+	try { return await callback(); } finally { prototype.getExtension = getExtension; }
 
-}, kind !== 'webgpu' );
+};
+
+test( 'also without KHR_parallel_shader_compile', () => withoutExtension( () => whole( 'plain' ) ), kind !== 'webgpu' );
+
+test( 'without KHR_parallel_shader_compile, compileAsync() works afterwards', () => withoutExtension( async () => {
+
+	// three.js asks for the extension once and remembers the answer. If the warm-up gave a wrong one, three.js would wait for ever.
+
+	const game = await start(), { renderer, scene, camera } = game;
+	done( await warm( game ) );
+	if ( classic ) check( renderer.info.programs.every( ( program ) => program.isReady() === true ), 'three.js believes that some shaders are never ready' );
+	scene.add( new THREE.Mesh( new THREE.BoxGeometry(), new THREE.MeshPhongMaterial( { flatShading: true } ) ) );
+	const before = COUNT.take();
+	await renderer.compileAsync( scene, camera );
+	check( COUNT.since( before ).built > 0, 'nothing had to be built' );
+	game.end();
+
+} ), kind !== 'webgpu' && old === false );
 
 test( 'also with VSM shadows', () => whole( 'vsm', {}, { prepare: ( { renderer } ) => { renderer.shadowMap.type = THREE.VSMShadowMap; } } ) );
 
@@ -191,6 +208,40 @@ test( 'two warm-ups at the same time', async () => {
 	for ( const result of await Promise.all( [ warm( game ), warm( game ) ] ) ) done( result );
 	unchanged( before, game );
 	nothing( ( await playAll( game ) ).count, 'while playing' );
+	game.end();
+
+} );
+
+test( 'an object with morph targets arrives late', async () => {
+
+	// r128 gives a shader one more attribute for every morph target in use, so each number of them can be new for the driver
+
+	const build = ( { THREE, scene } ) => {
+
+		const geometry = new THREE.BoxGeometry(), { position } = geometry.attributes, mesh = new THREE.Mesh( geometry, new THREE.MeshPhongMaterial( { morphTargets: true, color: 0x44aa66 } ) );
+		geometry.morphAttributes.position = [ 0.2, 0.4, 0.6 ].map( ( size ) => new THREE.BufferAttribute( position.array.map( ( x ) => x * size ), 3 ) );
+		mesh.updateMorphTargets();
+		mesh.position.set( 0, 2, - 5 );
+		scene.add( mesh );
+		return mesh;
+
+	};
+
+	const game = await start( { build: ( { scene } ) => scene.children.filter( ( { morphTargetInfluences } ) => morphTargetInfluences ).forEach( ( object ) => object.removeFromParent?.() ?? scene.remove( object ) ) } );
+	let mesh = null;
+	done( await warm( game, { onProgress: ( x ) => { if ( mesh === null && x > 0.94 ) mesh = build( game ); } } ) );
+	check( mesh !== null, 'it did not arrive' );
+	const before = COUNT.take();
+
+	for ( let i = 0; i <= 3; i ++ ) {
+
+		await nextFrame();
+		mesh.morphTargetInfluences.forEach( ( _, k, all ) => { all[ k ] = k < i ? 0.3 : 0; } );
+		game.play( 0 );
+
+	}
+
+	nothing( COUNT.since( before ), 'while playing' );
 	game.end();
 
 } );

@@ -181,8 +181,6 @@ function deferLinks( gl, groupTime = 100 ) {
 
 	};
 
-	undo.push( replace( gl, 'getExtension', ( usual ) => ( name ) => name === 'KHR_parallel_shader_compile' ? { COMPLETION_STATUS_KHR } : usual.call( gl, name ) ) );
-
 	undo.push( replace( gl, 'linkProgram', ( usual ) => ( p ) => {
 
 		if ( gl.isContextLost() ) return usual.call( gl, p ); // createProgram() may give null then
@@ -239,7 +237,12 @@ function deferLinks( gl, groupTime = 100 ) {
  */
 export function nonBlockingLinks( gl, groupTime = 100 ) {
 
-	return deferLinks( gl, groupTime ) !== null;
+	if ( deferLinks( gl, groupTime ) === null ) return false;
+
+	// three.js asks for the extension once and remembers the answer. So warmUp(), which takes everything back at the end, does not do this.
+
+	replace( gl, 'getExtension', ( usual ) => ( name ) => name === 'KHR_parallel_shader_compile' ? { COMPLETION_STATUS_KHR } : usual.call( gl, name ) );
+	return true;
 
 }
 
@@ -668,7 +671,8 @@ async function run( { renderer, scene, frame, extra = [], onProgress = () => {},
 			// number of them. So before that, all these numbers are drawn once.
 
 			const check = active.size === 0, objects = new Set( check ? ready : [ ...active ].map( ( { object } ) => object ) );
-			if ( check && morphs === null ) morphs = Math.max( 0, ...ready.map( ( { geometry: { attributes }, morphTargetInfluences: { length } = [] } ) => attributes.morphTarget0 || attributes.morphNormal0 ? Math.min( 8, length ) + 1 : 0 ) );
+			if ( check === false ) morphs = null;
+			else if ( morphs === null ) morphs = Math.max( 0, ...ready.map( ( { geometry: { attributes }, morphTargetInfluences: { length } = [] } ) => attributes.morphTarget0 || attributes.morphNormal0 ? Math.min( 8, length ) + 1 : 0 ) );
 			if ( classic && transmissive !== null ) objects.add( transmissive ); // makes three.js draw everything else once more, with other shaders
 
 			collector.begin( objects, check );

@@ -1,7 +1,7 @@
 {
   "name": "stutterscope",
   "version": "1.0.0",
-  "description": "Tells you why a WebGL or WebGPU game stutters in the browser, in plain words.",
+  "description": "Finds out why a WebGL or WebGPU game stutters: names the cause, says how much it costs, and what to do.",
   "license": "MIT",
   "author": "divyaman777",
   "repository": {

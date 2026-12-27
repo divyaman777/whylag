@@ -76,6 +76,35 @@ test( 'a call that the browser refuses is refused as ever, and the recording goe
 
 } );
 
+test( 'the same if it is the last drawing of a frame', async () => {
+
+	for ( const self of [ undefined, {} ] ) for ( const name of [ 'drawArrays', 'clear' ] ) for ( const pixels of [ 0.01, 60 / 400 ] ) {
+
+		start( { refresh: 1000 / 60, ahead: 2, commands: 700 } );
+		browser.cost.pixels = pixels;
+		const { hasOwnProperty } = Object.prototype, refused = WebGL2RenderingContext.prototype[ name ];
+		let touched = 0;
+
+		browser.play( ( i, gl ) => {
+
+			if ( Object.prototype.hasOwnProperty !== hasOwnProperty ) touched ++;
+			for ( let k = 0; k < 400; k ++ ) triangle( gl );
+			try { refused.call( self, 4, 0, 3 ); } catch { /* the game does not mind */ }
+
+		} );
+
+		await browser.run( 10000 );
+		const r = scope.report(), what = `${ name } with ${ self === undefined ? 'nothing' : 'another object' }, ${ pixels } ms`;
+		assert.equal( r.error, null, what );
+		assert.ok( r.seconds > 9, `${ what }: ${ r.seconds } s` );
+		assert.equal( touched, 0, `${ what }: other functions were replaced` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
 test( 'an error in this tool ends the recording, not the game, and the report says so', async () => {
 
 	for ( const webgpu of [ false, true ] ) {

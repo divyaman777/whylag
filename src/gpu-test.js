@@ -403,9 +403,11 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 	const few = withoutDrawsMs === null && unsure === false && left > DRAW_MS * draws, rest = few ? DRAW_MS * draws : left;
 
 	// Work for the GPU that belongs neither to the draw calls nor to the picture, such as new data. If the GPU was not the limit in the last step any more,
-	// nobody saw how long it takes: no time at all if the recorder knows of none, or else about half of the frame.
+	// nobody saw how long it takes: no time at all if the recorder knows of none, or else about half of the frame. HTML effects that change by themselves
+	// go on without a new picture. But the step without effects still did all of this work, so it takes no longer than a frame there.
 
-	const hasWork = recorded > 0.5 || dispatches > 0 || bytes >= MIB, extra = withoutPictureMs === null ? null : limitedWithoutPicture ? withoutPictureMs : hasWork ? withoutPictureMs / 2 : 0;
+	const hasWork = recorded > 0.5 || dispatches > 0 || bytes >= MIB;
+	const extra = withoutPictureMs === null ? null : Math.min( withoutEffectsMs ?? Infinity, limitedWithoutPicture ? withoutPictureMs : hasWork ? withoutPictureMs / 2 : 0 );
 	const all = few ? left - rest : known === false ? null : limitedWithoutDraws ? gain( gpuMs[ 3 ] ) : Math.min( gain( gpuMs[ 3 ] ), Math.max( geometry, drawing ) );
 
 	// What the browser needs to show a picture. The GPU is busy with that as well, but the game cannot always see it. Without it, a frame takes as long

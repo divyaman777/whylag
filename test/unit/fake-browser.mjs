@@ -7,7 +7,7 @@
 //             is room again (only Chrome does that). The graphics process begins with a picture when only `left` older ones wait for the GPU
 //   like      'chrome', 'firefox' or 'safari': the name of the browser, and how the page hears that the GPU has finished. Chrome and Safari: a
 //             fence may be asked once, then again after a task that waits behind the timers (Chrome, see webgl_sync.cc) or behind the messages
-//             (Safari). Firefox: the news is a task of its own. In WebGPU, the news needs two tasks one after the other in Chrome, one in the
+//             (Safari, and Chrome in a worker, where this was not checked). Firefox: the news is a task of its own. In WebGPU, the news needs two tasks one after the other in Chrome, one in the
 //             others. In WebGL, the graphics process copies new data once more, but not in Chrome. In Firefox it builds shaders one after the
 //             other with drawing, also those the page does not wait for. In Safari, a page that has used WebGPU stands still after the frame
 //             function until the graphics process has worked off everything.
@@ -48,7 +48,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	let where = 'outside', submitted = false, tasks = [], frames = new Map(), ids = 0, lastFrame = 0, ends = [], drew = false, queue = [ 0 ], border = 0, prepared = 0, preparing = 0, level = 0, pictures = [], answers = 0, showing = 0, asks = false; // showing: until when the browser itself is busy with the last picture. asks: whether the game uses getCurrentTexture().
 	// level: how many timers have started each other. prepared: when the graphics process has copied and built everything
 
-	const post = ( kind, time, callback, ...args ) => { const task = { kind, id: ++ ids, time, callback, args, queue: kind === 'timer' || ( kind === 'news' && like === 'chrome' ) ? 'timer' : 'message' }; if ( mail && kind === 'message' ) task.callback = () => { tasks.push( { ...task, id: ++ ids, time: b.time, callback } ); }; tasks.push( task ); return task; };
+	const post = ( kind, time, callback, ...args ) => { const task = { kind, id: ++ ids, time, callback, args, queue: kind === 'timer' || ( kind === 'news' && like === 'chrome' && worker === false ) ? 'timer' : 'message' }; if ( mail && kind === 'message' ) task.callback = () => { tasks.push( { ...task, id: ++ ids, time: b.time, callback } ); }; tasks.push( task ); return task; };
 	const pick = () => ( first !== 'order' && tasks.find( ( t ) => t.time <= b.time && t.queue === first ) ) || tasks[ 0 ];
 	const told = ( time ) => silent && prepared > b.time && prepared - time < preparing ? Math.max( time, prepared ) : time; // when the page can hear of something that is finished at this time
 	const allow = ( sync ) => post( 'news', b.time, () => { sync.may = true; } );
@@ -207,7 +207,12 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 		enable( name ) { if ( name === 0x0C11 ) this.on = true; }
 		disable( name ) { if ( name === 0x0C11 ) this.on = false; }
 		scissor( ...box ) { this.box = box; }
-		work( vertices, copies = 1 ) {
+		// Not on the prototype: there the recorder would take them for functions of the browser.
+
+		static #real( self ) { if ( self instanceof Context ) return self; throw new TypeError( 'Illegal invocation' ); }
+		static work( self, vertices, copies = 1 ) { return Context.#work.call( Context.#real( self ), vertices, copies ); }
+		static send( self, bytes ) { return Context.#send.call( Context.#real( self ), bytes ); }
+		static #work( vertices, copies = 1 ) {
 
 			drew = true;
 			if ( b.calls.length < 1000 ) b.calls.push( [ 'draw', vertices, copies, this.on ? this.box : null ] );
@@ -219,10 +224,10 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 		uniform1f() { order(); }
 		clear() { drew = true; }
-		drawArrays( mode, first, count ) { this.work( count ); }
-		drawElements( mode, count, type, offset ) { this.work( count ); } // eslint-disable-line no-unused-vars
-		drawArraysInstanced( mode, first, count, copies ) { this.work( count * copies, copies ); }
-		drawElementsInstanced( mode, count, type, offset, copies ) { this.work( count * copies, copies ); }
+		drawArrays( mode, first, count ) { Context.work( this, count ); }
+		drawElements( mode, count, type, offset ) { Context.work( this, count ); } // eslint-disable-line no-unused-vars
+		drawArraysInstanced( mode, first, count, copies ) { Context.work( this, count * copies, copies ); }
+		drawElementsInstanced( mode, count, type, offset, copies ) { Context.work( this, count * copies, copies ); }
 		createProgram() { return { ready: 0 }; }
 		createShader() { return {}; }
 		shaderSource() {}
@@ -235,7 +240,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 		readPixels() { waitUntil( Math.max( b.gpuFree, prepared ), 'read' ); b.busy( b.cost.trip, 'read' ); }
 		getError() { this.readPixels(); const { error } = this; this.error = 0; return error; }
 		getBufferSubData() { this.readPixels(); }
-		send( bytes ) {
+		static #send( bytes ) {
 
 			const ms = b.cost.mib * bytes / 1048576;
 			b.busy( ms, 'upload' );
@@ -243,8 +248,8 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 			gpu( b.cost.mibGpu * bytes / 1048576 );
 
 		}
-		bufferData( target, data ) { this.send( data.byteLength ); }
-		bufferSubData( target, offset, data, from = 0, length = 0 ) { this.send( length || data.byteLength - from ); }
+		bufferData( target, data ) { Context.send( this, data.byteLength ); }
+		bufferSubData( target, offset, data, from = 0, length = 0 ) { Context.send( this, length || data.byteLength - from ); }
 		beginTransformFeedback() {}
 		endTransformFeedback() {}
 
@@ -374,8 +379,8 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	class HTMLCanvasElement { getContext() { return b.context; } }
 
 	const multiDraw = Object.create( {
-		multiDrawElementsWEBGL( mode, counts, from, type, offsets, offsetsFrom, number ) { for ( let i = 0; i < number; i ++ ) b.context.work( counts[ from + i ] ); },
-		multiDrawArraysInstancedWEBGL( mode, firsts, firstsFrom, counts, from, copies, copiesFrom, number ) { for ( let i = 0; i < number; i ++ ) b.context.work( counts[ from + i ] * copies[ copiesFrom + i ], copies[ copiesFrom + i ] ); }
+		multiDrawElementsWEBGL( mode, counts, from, type, offsets, offsetsFrom, number ) { for ( let i = 0; i < number; i ++ ) Context.work( b.context, counts[ from + i ] ); },
+		multiDrawArraysInstancedWEBGL( mode, firsts, firstsFrom, counts, from, copies, copiesFrom, number ) { for ( let i = 0; i < number; i ++ ) Context.work( b.context, counts[ from + i ] * copies[ copiesFrom + i ], copies[ copiesFrom + i ] ); }
 	} );
 
 	// A page may call these with or without `window.` in front, but not as functions of something else.

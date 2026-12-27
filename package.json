@@ -28,8 +28,10 @@
   "scripts": {
     "build": "node bin/build.mjs",
     "prepack": "node bin/build.mjs",
-    "test": "node test/run.mjs",
-    "demo": "node test/serve.mjs 8960"
+    "demo": "node test/serve.mjs 8960",
+    "test": "node --test \"test/unit/**/*.test.mjs\"",
+    "test:cli": "node --test \"test/cli/**/*.test.mjs\"",
+    "test:browser": "node test/run.mjs"
   },
   "keywords": [
     "webgl",
@@ -44,7 +46,12 @@
     "profiler"
   ],
   "engines": {
-    "node": ">=20.11"
+    "node": ">=22"
   },
-  "sideEffects": false
+  "sideEffects": false,
+  "devDependencies": {
+    "three": "0.188.0",
+    "three-r128": "npm:three@0.128.0",
+    "typescript": "7.1.2"
+  }
 }

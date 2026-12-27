@@ -28,6 +28,8 @@ jobs:
           - system: ubuntu-26.04
             browsers: chrome,firefox
             screen: xvfb-run --auto-servernum # there is no screen, and Firefox does not draw without one, not even hidden
+            webgpu: '?webgpu' # the page has to find it. These flags let the processor do the work of the graphics chip:
+            flags: --use-angle=swiftshader --enable-unsafe-webgpu --use-webgpu-adapter=swiftshader --enable-features=Vulkan --use-vulkan=swiftshader
           - system: windows-2025
             browsers: chrome,edge,firefox
     runs-on: ${{ matrix.system }}
@@ -46,13 +48,15 @@ jobs:
 
       - name: The library in Chrome
         if: matrix.node == 24
-        run: ${{ matrix.screen }} node test/run.mjs chrome details.html --hidden
+        run: ${{ matrix.screen }} node test/run.mjs chrome details.html "unnoticed.html${{ matrix.webgpu }}" --hidden
+        env:
+          STUTTERSCOPE_CHROME_FLAGS: ${{ matrix.flags }}
       - name: The library in Firefox
         if: matrix.node == 24 && !cancelled()
-        run: ${{ matrix.screen }} node test/run.mjs firefox details.html --hidden
+        run: ${{ matrix.screen }} node test/run.mjs firefox details.html unnoticed.html --hidden
       - name: The library in Edge
         if: matrix.node == 24 && runner.os == 'Windows' && !cancelled()
-        run: node test/run.mjs edge details.html --hidden
+        run: node test/run.mjs edge details.html unnoticed.html --hidden
       - name: The command in ${{ matrix.browsers }}
         if: matrix.node == 24 && !cancelled()
         run: ${{ matrix.screen }} npm run test:cli

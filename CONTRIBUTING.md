@@ -24,7 +24,7 @@ npm test
 |---|---|---|
 | `npm test` | The calculations, in a simulated browser with exact times. The types. The package as users get it | Nothing else. A few seconds |
 | `npm run test:cli` | The command, in every browser it finds, or only in those that the variable `STUTTERSCOPE_BROWSERS` names | Chrome, Edge, Chromium or Firefox. Some minutes |
-| `npm run test:browser -- firefox details.html --hidden` | Details in a real browser that do not depend on its speed | The browser you name: `chrome`, `edge`, `firefox`, on a Mac also `safari` |
+| `npm run test:browser -- firefox details.html unnoticed.html --hidden` | What does not depend on speed: details, and that a game gets the same answers and errors with the library as without it | The browser you name: `chrome`, `edge`, `firefox`, on a Mac also `safari` |
 | `npm run test:browser -- firefox all` | The right answer for pages with a known problem | The same, a graphics chip, and a visible window. Leave the computer alone meanwhile |
 | `npm run test:warmup` | The warm-up for three.js: counts the shaders of a small game and compares its pictures | Chrome or Firefox, and a graphics chip. About 12 minutes per browser. How to run only a part: see the top of `test/three-warmup/warmup.test.mjs` |
 

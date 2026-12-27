@@ -21,6 +21,7 @@ const toWorker = ( file ) => page( `const canvas = document.getElementById( 'c' 
 
 const files = {
 	'/game': game(),
+	'/large': game( 'canvas.width = innerWidth; canvas.height = innerHeight;' ),
 	'/nothing': page( '' ),
 	'/reload': game( "if ( ! sessionStorage.again ) setTimeout( () => { sessionStorage.again = 1; location.reload(); }, 1200 );" ),
 	'/away': page( "setTimeout( () => { location = '/game'; }, 300 );" ),

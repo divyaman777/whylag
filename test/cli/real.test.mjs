@@ -179,6 +179,14 @@ for ( const name of names ) {
 
 		} );
 
+		await t.test( 'without a window, the page is as large as on a screen', async () => {
+
+			const x = await record( '/large' ), [ { canvas: [ width, height ] } ] = x.pages;
+			plays( x, /large$/ );
+			assert.ok( width >= 1800 && height >= 800, `${ width } x ${ height }` );
+
+		} );
+
 	} );
 
 	if ( name !== 'chrome' && name !== 'firefox' ) continue; // the relatives of Chrome are driven in the same way

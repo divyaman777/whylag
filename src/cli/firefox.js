@@ -193,14 +193,14 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 		for ( const name of Object.keys( events ) ) await send( 'session.subscribe', { events: [ name ] } ).catch( () => {} ); // older versions do not know all of them
 		await send( 'script.addPreloadScript', { functionDeclaration: `() => {\n${ RECORDER }\n}` } );
 		canProfile = await send( 'moz:profiler.start', { entries: 2 ** 23, interval: each, features: [ 'js' ], threads: [ 'GeckoMain', 'DOM Worker' ] } ).then( () => true, () => false ); // since version 154
-		if ( headless === false ) await maximize( send );
+		await maximize( send );
 		return { version: `Firefox/${ capabilities.browserVersion }`, go, ask, profiles, over, close };
 
 	} catch ( error ) { clean(); throw error; }
 
 }
 
-/** Like the window that Chrome opens. Not every version can do this, and it does not matter much. */
+/** Like the window that Chrome opens, also when nobody sees it. Not every version can do this, and it does not matter much. */
 async function maximize( send ) {
 
 	try {

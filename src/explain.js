@@ -280,38 +280,45 @@ export function findExtras( frames, now, before = 0 ) {
 
 /**
  * Finds out which long pauses were the browser, which holds the page back until the GPU has caught up: `f.stops` between draw calls, `f.strayStops` the
- * same outside the frame function, `f.heldStops` directly after it. From outside they look like work of the page. There are three proofs.
+ * same outside the frame function, `f.heldStops` directly after it. From outside they look like work of the page.
  *
- * Now and then such a stop falls into a draw call itself, and these are timed.
+ * In some frames every single call was timed, see plan() in diagnose.js. There it is known: what was inside of the calls was waiting, and the rest was
+ * work. The other frames with a pause of about the same length are like the nearest one of those. `known`: such frames from before.
  *
- * But Chrome's queue for commands has a fixed size, so in a scene that does not change it is full at the same call each time, and that may always be
- * another one. Then the number of pictures helps that the GPU's side has not finished when the page has ordered the next one. That side has two stages
- * which work at the same time, the graphics process and the GPU. If the page is the slowest of the three, a picture has passed both after two frames
- * at the latest. So if two older ones are still open, and not fewer than before, the page is not the slowest: it was held back.
+ * If no frame like that was timed, for example because such a pause came only once, there are two other proofs. Both need a page that did not wait
+ * anywhere else, because otherwise it had time left for this work.
  *
- * The third proof needs some frames in a row. Two cannot be the limit at the same time, except by chance: the faster one has to wait now and then. So
+ * The first one is the number of pictures that the GPU's side has not finished when the page has ordered the next one. That side has two stages which
+ * work at the same time, the graphics process and the GPU. If the page is the slowest of the three, a picture has passed both after two frames at the
+ * latest. So if two older ones are still open, and not fewer than before, the page is not the slowest: it was held back.
+ *
+ * The second one needs some frames in a row. Two cannot be the limit at the same time, except by chance: the faster one has to wait now and then. So
  * if the GPU's side was at work all the time and never caught up, and the page seems to have had nothing to wait for either, it was held back.
  *
- * If there is no proof, the pauses were work. If there is one, a pause of about the same length was a stop as well, and any other one was work.
+ * If there is no proof at all, the pauses were work.
  */
-export function findStops( frames ) {
+export function findStops( frames, known = [] ) {
 
-	const proven = [], tight = new Set(), row = { dt: 0, busy: 0, behind: 0, free: 0 };
+	const isTimed = ( f ) => f.timed !== null && f.timed >= f.orders; // some games keep the browser's functions and call them directly
+	const timed = known.filter( isTimed ), proven = [], tight = new Set(), row = { dt: 0, busy: 0, behind: 0, free: 0 };
 	let before = 0; // older pictures that were open after the last frame function
+
+	const freeOf = ( f ) => f.waited + f.idle + f.readWait + f.uploadWait;
+	const isAlike = ( a, b ) => a <= ALIKE * b && b <= ALIKE * a;
 
 	const count = ( f, sign ) => {
 
 		row.dt += sign * f.dt;
 		row.busy += sign * Math.min( f.dt, busyOf( f ) );
 		row.behind += isBehind( f ) ? sign * f.dt : 0;
-		row.free += sign * ( f.waited + f.idle + f.readWait + f.uploadWait );
+		row.free += sign * freeOf( f );
 
 	};
 
 	frames.forEach( ( f, i ) => {
 
-		if ( f.stopped > 0 ) proven.push( f.stopped );
-		if ( f.pause > 0 && f.older >= STAGES && f.older >= before ) proven.push( f.pause );
+		if ( f.pause > 0 && isTimed( f ) ) timed.push( f );
+		if ( f.pause > 0 && f.older >= STAGES && f.older >= before && freeOf( f ) < NEVER * f.dt ) proven.push( f.pause );
 		if ( f.marked ) before = f.older;
 
 		count( f, 1 );
@@ -327,15 +334,26 @@ export function findStops( frames ) {
 
 		let low = 0, high = proven.length;
 		while ( low < high ) { const i = ( low + high ) >> 1; if ( proven[ i ] < ms ) low = i + 1; else high = i; }
-		return ms <= ALIKE * proven[ low - 1 ] || proven[ low ] <= ALIKE * ms;
+		return isAlike( ms, proven[ low - 1 ] ) || isAlike( ms, proven[ low ] );
+
+	};
+
+	// Which part of its pauses a frame spent waiting
+
+	const partOf = ( f ) => {
+
+		if ( f.pause === 0 ) return 0;
+		let best = null;
+		for ( const x of timed ) if ( isAlike( x.pause, f.pause ) && ( best === null || Math.abs( x.t - f.t ) < Math.abs( best.t - f.t ) ) ) best = x;
+		return best === null ? Number( isProven( f.pause ) ) : Math.min( 1, ( best.stopped + best.strayStopped ) / ( best.pauses + best.strayPauses ) );
 
 	};
 
 	for ( const f of frames ) {
 
-		const isStop = f.pause <= ALIKE * f.stopped || isProven( f.pause );
-		f.stops = isStop ? f.pauses : 0;
-		f.strayStops = isStop ? f.strayPauses : 0;
+		const isKnown = isTimed( f ), part = isKnown ? 0 : partOf( f );
+		f.stops = isKnown ? f.stopped : part * f.pauses;
+		f.strayStops = isKnown ? f.strayStopped : part * f.strayPauses;
 		f.heldStops = tight.has( f ) ? f.held : 0;
 
 	}

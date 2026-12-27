@@ -66,7 +66,7 @@ const amount = ( { info: { render } } ) => render.triangles + render.lines + ren
 /** Replaces a function of an object. Returns a function that puts the old one back. */
 function replace( object, name, create ) {
 
-	const usual = object[ name ], own = Object.hasOwn( object, name ), mine = create( usual );
+	const usual = object[ name ], own = Object.prototype.hasOwnProperty.call( object, name ), mine = create( usual );
 	object[ name ] = mine;
 
 	return () => {

@@ -79,8 +79,8 @@ const start = ( program, address, hidden ) => {
 
 	} else if ( isFirefox( program ) ) {
 
-		const settings = { ...FIREFOX, 'webgl.force-enabled': hidden }; // draw without a graphics chip if there is none
-		fs.writeFileSync( path.join( profile, 'user.js' ), Object.entries( settings ).map( ( [ name, value ] ) => `user_pref( ${ JSON.stringify( name ) }, ${ JSON.stringify( value ) } );\n` ).join( '' ) );
+		const preferences = { ...FIREFOX, 'webgl.force-enabled': hidden }; // draw without a graphics chip if there is none
+		fs.writeFileSync( path.join( profile, 'user.js' ), Object.entries( preferences ).map( ( [ name, value ] ) => `user_pref( ${ JSON.stringify( name ) }, ${ JSON.stringify( value ) } );\n` ).join( '' ) );
 		args = [ '--no-remote', '--new-instance', ...( onWindows ? [ '--wait-for-browser' ] : [] ), ...( hidden ? [ '--headless' ] : [] ), '--profile', profile, address ];
 
 	} else {
@@ -89,10 +89,14 @@ const start = ( program, address, hidden ) => {
 
 	}
 
+	const settings = { ...env, MOZ_DISABLE_UPDATE_PROCESSING: '1', BREAKPAD_DUMP_LOCATION: path.join( profile, 'crashes' ) }; // the second one: Chrome uses its normal folder for crash reports with every profile
+	if ( hidden && platform === 'linux' && ! env.DISPLAY ) settings.MOZ_WEBGL_FORCE_EGL = '1'; // without a screen, Firefox can only draw like this
+
 	// Temporary files of the browser belong in our folder too. Chrome on Linux makes a socket there, whose path has to be short.
 
-	const temporary = platform === 'linux' && folder.length > 60 ? {} : { TMPDIR: folder, TMP: folder, TEMP: folder };
-	const child = spawn( program, args, { stdio: [ 'ignore', output, output ], detached: onWindows === false, env: { ...env, ...temporary, MOZ_DISABLE_UPDATE_PROCESSING: '1', ...( hidden && platform === 'linux' && { MOZ_WEBGL_FORCE_EGL: '1' } ) } } );
+	if ( platform !== 'linux' || folder.length <= 60 ) Object.assign( settings, { TMPDIR: folder, TMP: folder, TEMP: folder } );
+
+	const child = spawn( program, args, { stdio: [ 'ignore', output, output ], detached: onWindows === false, env: settings } );
 	fs.closeSync( output );
 	const ended = new Promise( ( resolve ) => { child.on( 'exit', resolve ); child.on( 'error', ( error ) => { fs.appendFileSync( log, error.message ); resolve(); } ); } );
 	browser = { child, profile, log, ended };
@@ -224,7 +228,7 @@ const run = async () => {
 			}
 
 			for ( const problem of problems ) wrong.set( `${ page }: ${ problem }`, ( wrong.get( `${ page }: ${ problem }` ) || 0 ) + 1 );
-			if ( problems.length > 0 ) await stop(); // the next page gets a new browser
+			if ( result?.out === undefined ) await stop(); // something is broken, so the next page gets a new browser
 
 		}
 

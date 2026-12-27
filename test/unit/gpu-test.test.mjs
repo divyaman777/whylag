@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { fakeBrowser } from './fake-browser.mjs';
 import { diagnose } from '../../src/diagnose.js';
-import { judge } from '../../src/gpu-test.js';
+import { doubt, judge } from '../../src/gpu-test.js';
 
 let browser = null, scope = null;
 afterEach( () => { scope?.stop(); browser?.close(); scope = null; } );
+
+const near = ( value, expected, tolerance, what ) => assert.ok( Math.abs( value - expected ) <= tolerance, `${ what }: ${ value.toFixed( 2 ) } instead of ${ expected.toFixed( 2 ) }` );
 
 // Runs the test in a game that draws `draws` objects with `vertices` vertices each.
 
@@ -37,7 +39,7 @@ test( 'finds pixels, geometry and draw calls', async () => {
 		const r = await run( setting ), { draws, vertices, cost } = setting;
 		assert.equal( r.main, main );
 		const times = { pixels: draws * cost.pixels, geometry: draws * vertices * cost.vertex, commands: draws * cost.command }, whole = Object.values( times ).reduce( ( a, b ) => a + b );
-		const gain = whole - ( main === 'commands' ? 0 : Math.max( 10, whole - times[ main ] ) ) - ( main === 'commands' ? whole - times.commands : 0 ); // the screen shows a new picture every 10 ms
+		const gain = whole - Math.max( 10, whole - times[ main ] ); // the screen shows a new picture every 10 ms
 		assert.ok( Math.abs( r.frameMs - whole ) <= 1.5, `${ main }: ${ r.frameMs } ms` );
 		assert.ok( Math.abs( r.shares[ main ] - gain / whole ) < 0.05, `${ main }: ${ r.shares[ main ] } instead of ${ gain / whole }` );
 		assert.equal( scope.report().gpuTest, r );
@@ -60,13 +62,14 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 	for ( let round = 0; round < ( Number( process.env.MIXES ) || 60 ); round ++ ) {
 
-		const mix = { before: some( 35 ), after: some( 35 ), pixels: some( 50 ), geometry: some( 50 ), commands: some( 50 ) }, draws = 10, refresh = 5 + 12 * random();
-		const options = { refresh, ahead: 1 + Math.floor( 3 * random() ), like: [ 'chrome', 'firefox', 'safari' ][ Math.floor( 3 * random() ) ] };
-		const takes = ( m ) => Math.max( refresh, m.before + m.after, m.pixels + m.geometry + m.commands ), whole = takes( mix );
+		const mix = { before: some( 35 ), after: some( 35 ), pixels: some( 50 ), geometry: some( 50 ), commands: some( 50 ), other: round % 3 === 0 ? some( 40 ) : 0 }, draws = 10, refresh = 5 + 12 * random();
+		if ( mix.other > 0 && games % 2 === 0 ) mix.commands = 0;
+		const options = { refresh, ahead: mix.other > 0 ? 2 : 1 + Math.floor( 3 * random() ), like: [ 'chrome', 'firefox', 'safari' ][ Math.floor( 3 * random() ) ] };
+		const takes = ( m ) => Math.max( refresh, m.before + m.after, m.pixels + m.geometry + m.commands + m.other ), whole = takes( mix );
 		if ( whole < 25 ) continue;
 		games ++;
 
-		const r = await run( { options, cost: { pixels: mix.pixels / draws, vertex: mix.geometry / draws / 1000, command: mix.commands / draws }, frame: ( i, gl ) => {
+		const r = await run( { options, cost: { pixels: mix.pixels / draws, vertex: mix.geometry / draws / 1000, command: mix.commands / draws, page: mix.other }, frame: ( i, gl ) => {
 
 			browser.busy( mix.before );
 			for ( let k = 0; k < draws; k ++ ) gl.drawElements( 4, 1000, 0, 0 );
@@ -74,12 +77,13 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 		} } );
 
-		const real = { pixels: whole - takes( { ...mix, pixels: 0 } ), geometry: whole - takes( { ...mix, geometry: 0 } ), commands: whole - takes( { ...mix, commands: 0 } ) };
+		const real = { pixels: whole - takes( { ...mix, pixels: 0 } ), geometry: whole - takes( { ...mix, geometry: 0 } ), commands: whole - takes( { ...mix, commands: 0 } ), other: whole - takes( { ...mix, other: 0 } ) };
 
 		// If the page needs longer than what is left for the GPU in the last step, nobody can see how long the GPU works meanwhile. The test
-		// assumes the middle, so geometry and draw calls can be wrong by half of the page's time.
+		// assumes the middle, so geometry and draw calls can be wrong by half of the page's time. And what the browser does with the picture comes
+		// after everything the test can ask for.
 
-		const page = mix.before + mix.after, unseen = r.main !== 'pixels' && mix.commands < page ? page / 2 : 0;
+		const page = mix.before + mix.after, unseen = r.main !== 'pixels' && mix.commands + mix.other < page ? page / 2 + mix.other : 0;
 		const gain = Math.max( ...Object.values( real ) ), limit = Math.max( 0.15 * whole + 2, unseen ), wrong = [];
 
 		if ( r.main === null ? gain > limit : real[ r.main ] < gain - limit ) wrong.push( `said ${ r.main }` );
@@ -104,7 +108,7 @@ test( 'finds out whether new data or the draw calls take long, by leaving out al
 
 	for ( const [ like, cost, main, share ] of [
 		[ 'chrome', { mibGpu: 0.5, command: 0.004 }, 'other', 32 / 36 ], // 32 + 4 ms
-		[ 'chrome', { mibGpu: 0.1, command: 0.03 }, 'commands', 30 / 36.4 ], // 6.4 + 30 ms
+		[ 'chrome', { mibGpu: 0.1, command: 0.03 }, 'commands', 26.4 / 36.4 ], // 6.4 + 30 ms, and the screen shows a new picture every 10 ms
 		[ 'firefox', { mib: 0.05, again: 10, command: 0.004 }, 'other', 28 / 32 ] // 3.2 ms for the page, then 32 ms, and the GPU draws for 4 ms meanwhile
 	] ) {
 
@@ -145,6 +149,29 @@ test( 'says so if the GPU is not the limit', async () => {
 	const r = await run( { cost: { pixels: 5 }, frame: ( i, gl ) => { gl.drawArrays( 4, 0, 3 ); browser.busy( 40 ); } } );
 	assert.equal( r.main, null );
 	assert.match( r.text, /not what limits this game/ );
+
+} );
+
+// The screen or the game itself sets the pace here. Then nothing gets faster if the GPU has less to do.
+
+test( 'does not send anybody to work on draw calls while the page and the GPU wait for the next picture', async () => {
+
+	for ( const [ what, refresh, work, command, text ] of [
+
+		[ 'a game that runs at 60 pictures per second', 1000 / 60, 2, 0.035, /60 pictures per second/ ],
+		[ 'the same with a GPU that nearly needs all of the time', 1000 / 60, 2, 0.075, /60 pictures per second/ ],
+		[ 'a screen or a game with 30 pictures per second', 1000 / 30, 2, 0.06, /not what limits this game/ ]
+
+	] ) {
+
+		const r = await run( { cost: { command, pixels: 0.0001 }, options: { refresh, ahead: 2 }, frame: ( i, gl ) => { browser.busy( work ); for ( let k = 0; k < 200; k ++ ) gl.drawElements( 4, 30, 0, 0 ); } } );
+		assert.equal( r.main, null, `${ what }: ${ r.text }` );
+		assert.match( r.text, text );
+		near( r.frameMs, refresh, 0.5, 'frame' );
+		scope.stop();
+		browser.close();
+
+	}
 
 } );
 
@@ -193,7 +220,8 @@ test( 'recorded vertices stay complete', async () => {
 
 	const r = await run( { cost: { vertex: 0.0004 }, frame: ( i, gl ) => { gl.beginTransformFeedback( 0 ); gl.drawArrays( 0, 0, 100000 ); gl.endTransformFeedback(); } } );
 	assert.ok( browser.calls.filter( ( [ name ] ) => name === 'draw' ).every( ( [ , vertices ] ) => vertices === 100000 ) );
-	assert.equal( r.main, 'commands' ); // nothing got faster
+	assert.equal( r.main, 'other' ); // nothing got faster
+	assert.match( r.text, /Even without the other draw calls, a picture takes 40 ms\. What is left: 1 draw calls that record vertices \(transform feedback\) per frame\.$/ );
 
 } );
 
@@ -221,6 +249,127 @@ test( 'fails with a clear message if nothing is drawn, and after stop()', async 
 	assert.match( String( await run( { cost: {}, frame: () => {} } ) ), /hardly anything was drawn/ );
 	scope.stop();
 	await assert.rejects( scope.testGpu(), /has been stopped/ );
+
+} );
+
+// Glass menus over the game: with every new picture the browser has to draw them again, also if the game itself draws only one triangle.
+
+test( 'finds HTML effects over the game, which cost as much without any draw call', async () => {
+
+	const r = await run( { draws: 700, vertices: 300, cost: { pixels: 0.005, vertex: 0.000005, command: 0.004, page: 40 } } ); // 3.5 + 1 + 2.8 + 40 ms
+	assert.equal( r.main, 'other', r.text );
+	near( r.shares.other, 40 / 47.3, 0.03, 'the browser' ); // nobody sees how fast the screen is meanwhile
+	assert.match( r.text, /Even without any draw call, a picture takes 40 ms\. So it is not what the game draws\..*backdrop-filter/ );
+	assert.match( r.text, /generateMipmap\(\) in every frame can also be the reason\.$/ );
+
+} );
+
+// Firefox draws HTML effects on its own, and their time jumps. Measured with 32 blurred layers over a game that needs 7 ms: 86, 83 and 62 ms in the three
+// steps, and 63, 62, 75 and 76 ms with nothing changed. The difference between two such numbers is no answer.
+
+// Firefox draws HTML effects over a game by itself. Measured with 32 blurred layers: the game's own work was finished early, and still there was a new
+// picture only every 62 to 86 ms, by turns, with nothing changed in the game. Then every step takes another time, and one of them looks like a gain.
+
+test( 'names nothing if the gain may be chance', async () => {
+
+	let seed = 11, wrong = 0, unclear = 0, right = 0;
+	const random = () => ( seed = seed * 16807 % 2147483647 ) / 2147483647;
+
+	for ( let k = 0; k < 30; k ++ ) {
+
+		let level = 70;
+		const r = await run( { options: { like: k % 2 === 0 ? 'firefox' : 'chrome', ahead: 2 }, cost: { pixels: 0.1, vertex: 0.0001, command: 0.04 }, frame: ( i, gl ) => {
+
+			if ( i % 9 === 0 ) level = [ 86, 83, 62, 63, 62, 75, 76 ][ Math.floor( 7 * random() ) ];
+			const isSeen = random() < 0.3; // the game's fence has to wait for the effects only in some of the frames. In the others the next one just comes late
+			browser.cost.page = isSeen ? level - 6 : 3;
+			browser.refresh = isSeen ? 6 : level;
+			for ( let k = 0; k < 20; k ++ ) gl.drawElements( 4, 1000, 0, 0 );
+
+		} } );
+		if ( [ 'pixels', 'geometry', 'commands' ].includes( r.main ) ) wrong ++;
+		if ( r.unclear ) { unclear ++; assert.equal( r.main, null ); assert.match( r.text, /The times change so much from one round to the next that this test cannot tell\..*backdrop-filter/ ); }
+		scope.stop();
+		browser.close();
+
+	}
+
+	assert.ok( wrong <= 2 && unclear > 0, `${ wrong } of 30 tests name something that cannot help, ${ unclear } say that they cannot tell` );
+
+	// A real gain is still found while the clock of the graphics chip goes up and down, here between 30 and 46 ms for the same picture
+
+	for ( let k = 0; k < 12; k ++ ) {
+
+		const r = await run( { options: { like: k % 2 === 0 ? 'firefox' : 'chrome', ahead: 2 }, cost: { vertex: 0.0001, command: 0.04 }, frame: ( i, gl ) => {
+
+			if ( i % 9 === 0 ) browser.cost.pixels = ( 30 + 16 * random() ) / 20;
+			for ( let k = 0; k < 20; k ++ ) gl.drawElements( 4, 1000, 0, 0 );
+
+		} } );
+		if ( r.main === 'pixels' ) right ++;
+		scope.stop();
+		browser.close();
+
+	}
+
+	assert.equal( right, 12 );
+
+} );
+
+test( 'doubt: what may be chance', () => {
+
+	assert.equal( doubt( [ [ 50, 50 ], [ 20, 20 ], [ 10, 10 ] ] ), 0 );
+	assert.equal( doubt( [ [ 50 ], [ 20 ], [ 10 ] ] ), 0 ); // one round tells nothing
+	assert.ok( doubt( [ [ 50, 80 ], [ 20, 50 ], [ 10, 40 ] ] ) < 1e-6 ); // the game has changed, and all steps with it
+	const two = doubt( [ [ 60, 50 ], [ 20, 30 ], [ 10, 10 ] ] );
+	assert.ok( Math.abs( two - 6.96 * 7.0711 ) < 0.05, String( two ) ); // the residuals are +-5, +-5 and 0: a variance of 100 / 2
+	assert.ok( doubt( [ [ 60, 50, 55, 55 ], [ 20, 30, 25, 25 ], [ 10, 10, 10, 10 ] ] ) < two / 3 ); // more rounds, less doubt
+
+	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 40, gpuMs: [ 83, 80, 20 ], withoutGpuMs: 5, limited: false };
+	assert.equal( judge( { ...base, doubtMs: 39 } ).main, 'geometry' );
+	const unclear = judge( { ...base, doubtMs: 70 } );
+	assert.equal( unclear.main, null );
+	assert.equal( unclear.unclear, true );
+	assert.equal( judge( { ...base, frameMs: 41, withoutPixelsMs: 41, gpuMs: [ 1, 1, 1 ], doubtMs: 70 } ).unclear, false ); // nothing to gain anyway
+
+} );
+
+test( 'judge: when neither the page nor the GPU has anything to do', () => {
+
+	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 78, gpuMs: [ 13, 12, 8 ], withoutGpuMs: 78, limited: false }, FREE = /Look for a frame limit in the code, and for HTML effects over the game such as backdrop-filter/;
+	const free = judge( { ...base, gpuShare: 0.05, idleShare: 0.6 } );
+	assert.equal( free.main, null );
+	assert.match( free.text, /So the GPU is not what limits this game right now\. For 60% of the time neither the page nor the GPU had anything to do\. / );
+	assert.match( free.text, FREE );
+	assert.doesNotMatch( judge( { ...base, gpuShare: 0.05, idleShare: 0.1 } ).text, /had anything to do/ );
+
+	// The recorder has seen that the GPU matters, but nothing that was left out helps
+
+	assert.match( judge( { ...base, gpuShare: 0.5, idleShare: 0.4 } ).text, /None of these alone makes a noticeable difference\. For 40% of the time neither/ );
+
+	// A frame limit, or HTML effects in Firefox, are still there when the GPU has less to do
+
+	const more = { ...base, oneTriangleMs: 62, withoutGpuMs: 62 };
+	assert.equal( judge( { ...more, gpuShare: 0.05, idleShare: 0.6 } ).main, 'geometry' ); // it was measured
+	assert.match( judge( { ...more, idleAfter: 0.7 } ).text, /something other than the GPU is the limit, at 62 ms, and for 70% of that time neither the page nor the GPU has anything to do\. Look for a frame limit/ );
+	assert.match( judge( more ).text, /something other than the GPU is the limit, at 62 ms\.$/ );
+
+} );
+
+// One triangle in a very large picture with multisampling: the GPU works for 17 ms, and that is not the draw call.
+
+test( 'does not blame a few draw calls for what is left', async () => {
+
+	const r = await run( { draws: 1, vertices: 3, cost: { pixels: 8, page: 17 }, options: { refresh: 7, ahead: 2 } } );
+	assert.equal( r.main, 'other', r.text );
+
+	// The same if the last step was not played, because something else was the limit by then
+
+	const base = { draws: 2, vertices: 6, bytes: 0, frameMs: 25, withoutPixelsMs: 24, oneTriangleMs: 24, gpuMs: [ 16, 15, 14 ], withoutGpuMs: 8, limited: true }, few = judge( base );
+	assert.equal( few.main, 'other' );
+	assert.match( few.text, /Even with one triangle per draw call, the GPU works for 14 ms on a picture, and 2 draw calls cannot take that long\. So it is not what the game draws/ );
+	assert.equal( judge( { ...base, draws: 1000 } ).main, 'commands' );
+	assert.equal( judge( { ...base, sealed: 2, vertices: 1e7 } ).main, 'geometry or commands' ); // a render bundle can hold much more
 
 } );
 
@@ -259,7 +408,9 @@ test( 'judge: says what the test could not leave out', () => {
 
 	// Compute shaders
 
-	assert.match( judge( { ...base, sealed: 0, dispatches: 14, frameMs: 50, withoutPixelsMs: 48, oneTriangleMs: 48 } ).text, /20 draw calls and 14 calls of compute shaders per frame/ );
+	const compute = { ...base, sealed: 0, dispatches: 14, frameMs: 50, withoutPixelsMs: 48, oneTriangleMs: 48 };
+	assert.match( judge( { ...compute, draws: 2000 } ).text, /2,000 draw calls and 14 calls of compute shaders per frame/ );
+	assert.match( judge( compute ).text, /20 draw calls cannot take that long\. What is left: 14 calls of compute shaders per frame/ );
 
 } );
 

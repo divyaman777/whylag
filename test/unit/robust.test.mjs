@@ -1,8 +1,11 @@
 // The recorder in situations that must not disturb it, and in which it must not disturb the game.
 
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { afterEach, test } from 'node:test';
 import { fakeBrowser } from './fake-browser.mjs';
+import { useZone } from './zone.mjs';
 import { diagnose } from '../../src/diagnose.js';
 
 let browser = null, scope = null;
@@ -12,6 +15,8 @@ const start = ( options ) => { browser = fakeBrowser( options ); scope = diagnos
 const near = ( value, expected, tolerance, what ) => assert.ok( Math.abs( value - expected ) <= tolerance, `${ what }: ${ value.toFixed( 2 ) } instead of ${ expected.toFixed( 2 ) }` );
 const triangle = ( gl ) => gl.drawArrays( 4, 0, 3 );
 const sum = ( list ) => list.reduce( ( a, b ) => a + b, 0 );
+v8.setFlagsFromString( '--expose-gc' );
+const collectGarbage = vm.runInNewContext( 'gc' );
 const shareOf = ( cause ) => { const r = scope.report(); return ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes ).find( ( c ) => c.cause === cause )?.share ?? 0; };
 
 test( 'functions of the window can be called with and without `window.`, as ever', async () => {
@@ -215,6 +220,144 @@ test( 'reset() in the middle of a stall does not hide its reason', async () => {
 		assert.equal( r.main, 'building', `${ like }, ${ after } ms later: ${ r.causes.map( ( c ) => `${ c.cause } ${ c.share.toFixed( 2 ) }` ) }` );
 		assert.ok( r.causes[ 0 ].share > 0.9, `${ r.causes[ 0 ].share }` );
 		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// A promise counts as handled as soon as anybody waits for it. The recorder waits for pipelines, but the page still has to hear of an error.
+
+test( 'a pipeline that fails is reported to the page as ever', async () => {
+
+	const others = process.listeners( 'unhandledRejection' ), seen = [];
+	process.removeAllListeners( 'unhandledRejection' );
+	process.on( 'unhandledRejection', ( error ) => seen.push( error.message ) );
+
+	try {
+
+		browser = fakeBrowser();
+		GPUDevice.prototype.createRenderPipelineAsync = ( name ) => name === 'good' ? Promise.resolve( name ) : Promise.reject( new Error( name ) );
+		scope = diagnose();
+		browser.device.createRenderPipelineAsync( 'nobody looks' );
+		await assert.rejects( browser.device.createRenderPipelineAsync( 'the page looks' ), /the page looks/ );
+		assert.equal( await browser.device.createRenderPipelineAsync( 'good' ), 'good' );
+		await new Promise( setImmediate );
+		assert.deepEqual( seen, [ 'nobody looks' ] );
+
+	} finally {
+
+		process.removeAllListeners( 'unhandledRejection' );
+		for ( const listener of others ) process.on( 'unhandledRejection', listener );
+
+	}
+
+} );
+
+test( 'finds shaders that are built twice, without keeping their texts', async () => {
+
+	start();
+	const gl = browser.context, build = ( ...texts ) => { const program = gl.createProgram(); for ( const text of texts ) { const shader = gl.createShader(); gl.shaderSource( shader, text ); gl.attachShader( program, shader ); } gl.linkProgram( program ); };
+	const long = ( i ) => Buffer.from( 'x'.repeat( 100000 ) + String( i ).padStart( 6, '0' ) ).toString( 'latin1' ); // equally long, only the end is different
+	build( 'a', 'b' );
+	build( 'a', 'c' );
+	build( 'ab', '' );
+	assert.equal( scope.report().shadersBuiltTwice, 0 );
+	build( 'a', 'b' );
+	assert.equal( scope.report().shadersBuiltTwice, 1 );
+	build( long( 1 ), 'b' );
+	build( long( 2 ), 'b' );
+	assert.equal( scope.report().shadersBuiltTwice, 1 );
+	build( long( 1 ), 'b' );
+	assert.equal( scope.report().shadersBuiltTwice, 2 );
+	assert.equal( scope.report().shadersBuilt, 7 );
+
+	collectGarbage();
+	const before = process.memoryUsage().heapUsed;
+	for ( let i = 0; i < 400; i ++ ) build( long( 1000 + i ) );
+	collectGarbage();
+	const kept = ( process.memoryUsage().heapUsed - before ) / 1048576;
+	assert.ok( kept < 4, `${ kept.toFixed( 1 ) } MiB are still in memory, of 38 MiB of shader texts` );
+
+} );
+
+// Some games stop all timers there are when a level ends, in a loop over all numbers.
+
+test( 'a page that clears all timers does not stop the recording', async () => {
+
+	for ( const [ cause, pixels ] of [ [ 'idle', 1 ], [ 'gpu', 60 ] ] ) {
+
+		start( { refresh: 1000 / 30, ahead: 2 } );
+		browser.cost.pixels = pixels;
+		browser.play( ( i, gl ) => { browser.busy( 2 ); triangle( gl ); if ( i === 10 ) for ( let id = setTimeout( () => {}, 0 ); id > 0; id -- ) clearTimeout( id ); } );
+		await browser.run( 3000 );
+		scope.reset();
+		await browser.run( 4000 );
+		const r = scope.report();
+		assert.equal( r.main, cause );
+		assert.ok( ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ].share > 0.85 );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'many small frame functions do not cost more than a few', async () => {
+
+	const count = async ( loops ) => {
+
+		browser = fakeBrowser( { refresh: 1000 / 60 } );
+		let orders = 0;
+		const { setTimeout: later, MessageChannel: Channel } = globalThis;
+		globalThis.setTimeout = ( ...args ) => { orders ++; return later( ...args ); };
+		globalThis.MessageChannel = class extends Channel { constructor() { super(); const { postMessage } = this.port2; this.port2.postMessage = ( data ) => { orders ++; postMessage( data ); }; } };
+		scope = diagnose();
+		for ( let i = 0; i < loops; i ++ ) browser.play( ( n, gl ) => { if ( i === loops - 1 ) triangle( gl ); } );
+		browser.cost.pixels = 45;
+		await browser.run( 1000 );
+		scope.reset();
+		orders = 0;
+		await browser.run( 2000 );
+		const r = scope.report();
+		assert.equal( r.main, 'gpu', `${ loops } frame functions` );
+		assert.ok( r.otherCauses[ 0 ].share > 0.9 );
+		scope.stop();
+		browser.close();
+		return orders / r.frames;
+
+	};
+
+	const one = await count( 1 ), many = await count( 100 );
+	assert.ok( many < 1.2 * one, `${ many.toFixed( 0 ) } messages and timers per frame instead of ${ one.toFixed( 0 ) }` );
+
+} );
+
+test( 'Angular does not check the page because of the recorder', async () => {
+
+	for ( const work of [ async () => {}, () => scope.testGpu( { seconds: 0.1, rounds: 1 } ) ] ) {
+
+		browser = fakeBrowser( { refresh: 1000 / 60 } );
+		const angular = useZone();
+		let frames = 0;
+
+		angular.run( () => {
+
+			scope = diagnose();
+			browser.cost.pixels = 30;
+			browser.play( ( i, gl ) => { frames ++; triangle( gl ); } );
+
+		} );
+
+		await browser.run( 1000 );
+		angular.tasks = frames = 0;
+		angular.run( work );
+		await browser.run( 2000 );
+		assert.ok( frames > 60 );
+		assert.ok( Math.abs( angular.tasks - frames ) <= 2, `${ angular.tasks } tasks for ${ frames } frames` ); // only those of the game
+		assert.equal( scope.report().main, 'gpu' );
+		scope.stop();
+		angular.close();
 		browser.close();
 
 	}

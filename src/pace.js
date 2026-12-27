@@ -16,26 +16,26 @@
  * @return {{skipped: number, stop: Function}} skipped: how often a call of the game loop was held back.
  */
 
-import { createPatches, originalOf } from './patches.js';
+import { createPatches, nativeOf, originalOf } from './patches.js';
 
 const TOO_LONG = 2000; // milliseconds. Rather an old picture than a game that stands still, whatever the reason.
 const FORGET = 0.99; // a long pause counts a little less with every frame after it
 
-let holding = 0;
+const running = new Set(); // for each paceFrames(): the function that decides about a refresh of the screen
 
-/** Does a game loop wait for the GPU? Then its frame is not over yet, although the screen goes on. */
-export const isHolding = () => holding > 0;
+/** Are the game loops held back at this refresh of the screen? Then their frame is not over yet. */
+export const isHolding = ( time ) => { let held = false; for ( const isHeld of running ) if ( isHeld( time ) ) held = true; return held; };
 
 export function paceFrames( { maxFrames = 3 } = {} ) {
 
-	const root = globalThis, { replace, restore } = createPatches(), now = () => performance.now();
+	const root = globalThis, { replace, restore } = createPatches(), now = () => performance.now(), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' );
 	const most = Math.max( 1, maxFrames ), waiting = [], drawing = new WeakSet(), held = new Map(); // held: number of a call that waits for the GPU -> the browser's new number for it, and what to do
 	let raf, caf, used = new Set(), current = null, stopped = false, looking = false;
 	let refresh = null, full = false, early = false; // the last refresh of the screen, whether its calls are held back, and whether a loop has gone on after it
 	let frame = null, began = 0; // what the loops have drawn together, and when they began
 	let gpu = 0, pause = 0, freed = 0; // milliseconds that the GPU needs for a frame, and that pass from its end until the page has prepared another, at most. When the page heard of the last one
 
-	const pacing = { skipped: 0, stop: () => { if ( stopped === false ) { stopped = true; holding -= held.size; leave(); } } };
+	const pacing = { skipped: 0, stop: () => { if ( stopped === false ) { stopped = true; running.delete( isHeld ); leave(); } } };
 	const leave = () => { if ( stopped && held.size === 0 ) { restore(); channel.port1.close(); } }; // what is held back can still be cancelled until it runs, at the next refresh
 
 	// Firefox before version 164 tells only with the next submit(), or up to 100 ms late, that the GPU has finished. Empty ones help.
@@ -53,7 +53,7 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 
 	replace( root.GPUDevice?.prototype, 'createCommandEncoder', ( original ) => function () {
 
-		if ( met.has( this ) === false ) { met.add( this ); this.lost?.then( () => { lost.add( this.queue ); goOn(); } ); }
+		if ( this && met.has( this ) === false ) { met.add( this ); this.lost?.then( () => { lost.add( this.queue ); goOn(); } ); }
 		return original.apply( this, arguments );
 
 	} );
@@ -98,9 +98,9 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 			if ( target.fenceSync === undefined ) {
 
 				const done = () => { mark.done = true; goOn(); };
-				const wake = () => { if ( isDone( mark ) || stopped ) return; submit.call( target, [] ); setTimeout( wake, 4 ); };
+				const wake = () => { if ( isDone( mark ) || stopped ) return; submit.call( target, [] ); later.call( root, wake, 4 ); };
 				target.onSubmittedWorkDone().then( done, done );
-				if ( sleepy ) setTimeout( wake, 0 );
+				if ( sleepy ) later.call( root, wake, 0 );
 
 			} else {
 
@@ -127,7 +127,7 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 
 	};
 
-	const follow = ( call, rounds ) => { if ( current !== call ) return; if ( rounds > 0 ) queueMicrotask( () => follow( call, rounds - 1 ) ); else settle(); };
+	const follow = ( call, rounds ) => { if ( current !== call ) return; if ( rounds > 0 ) soon.call( root, () => follow( call, rounds - 1 ) ); else settle(); };
 
 	// What is held back goes on right after the news, not only at the next refresh: the GPU could run dry until then. In a hidden page this
 	// happens once at most, because the next call comes only when the page is visible again.
@@ -135,10 +135,11 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 	const goOn = () => {
 
 		if ( stopped || held.size === 0 || isFull() ) return;
+		full = false;
 		early = true;
 		frame = null;
 		began = now();
-		for ( const id of held.keys() ) queueMicrotask( () => held.get( id )?.run() ); // each one alone, so that an error in one does not stop the others
+		for ( const id of held.keys() ) soon.call( root, () => held.get( id )?.run() ); // each one alone, so that an error in one does not stop the others
 
 	};
 
@@ -152,11 +153,35 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 
 		goOn();
 		looking = stopped === false && held.size > 0 && waiting.length > 0 && waiting[ 0 ].marks.some( ( { sync } ) => sync !== null );
-		if ( looking ) setTimeout( look, 1 );
+		if ( looking ) later.call( root, look, 1 );
 
 	};
 
-	const release = ( id ) => { if ( held.delete( id ) && stopped === false ) holding --; leave(); };
+	const release = ( id ) => { held.delete( id ); leave(); };
+
+	// All calls of one refresh are one frame. They are held back together or not at all.
+
+	const isHeld = ( time ) => {
+
+		if ( time !== refresh ) {
+
+			refresh = time;
+			began = now();
+			frame = null;
+
+			// What was drawn after the last refresh is shown now. If the loop drew the next picture already, nobody would see this one. It can do so
+			// right after the refresh. When the GPU has nothing to do, one picture is given up, to get back to the usual order.
+
+			full = isFull() || ( early && waiting.length > 0 );
+			early = false;
+
+		}
+
+		return full;
+
+	};
+
+	running.add( isHeld );
 
 	// Inside the recorder of diagnose(), so that it sees what the game does and not what is held back.
 
@@ -164,9 +189,9 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 
 		raf = original;
 
-		return ( callback ) => {
+		return function ( callback ) {
 
-			if ( stopped || typeof callback !== 'function' ) return raf.call( root, callback ); // the browser complains about the latter
+			if ( stopped || typeof callback !== 'function' || ( this ?? root ) !== root ) return raf.apply( this, arguments ); // the browser complains about the last two
 
 			// Some games pass a new function every time. A loop that was started by a drawing one belongs to it.
 
@@ -184,29 +209,13 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 
 			const tick = ( time ) => {
 
-				// All calls of one refresh are one frame. They are held back together or not at all.
-
-				if ( time !== refresh ) {
-
-					refresh = time;
-					began = now();
-					frame = null;
-
-					// What was drawn after the last refresh is shown now. If the loop drew the next picture already, nobody would see this one. It
-					// can do so right after the refresh. When the GPU has nothing to do, one picture is given up, to get back to the usual order.
-
-					full = isFull() || ( early && waiting.length > 0 );
-					early = false;
-
-				}
-
-				if ( stopped || full === false || ( drawing.has( callback ) === false && ! parent?.draws ) ) { run( time ); return; }
+				if ( stopped || isHeld( time ) === false || ( drawing.has( callback ) === false && ! parent?.draws ) ) { run( time ); return; }
 
 				// If it goes on before the next refresh, it still gets the time of this one. So the time never runs backwards for the game.
 
 				pacing.skipped ++;
-				if ( held.has( own.id ) === false ) holding ++;
-				held.set( own.id, { id: raf.call( root, tick ), run: () => run( time ) } );
+				const zone = root.Zone?.__symbol__ === undefined ? null : root.Zone.current; // Angular has to notice that its code runs
+				held.set( own.id, { id: raf.call( root, tick ), run: zone === null ? () => run( time ) : () => zone.run( run, undefined, [ time ] ) } );
 				listen();
 
 			};
@@ -220,7 +229,13 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 	replace( root, 'cancelAnimationFrame', ( original ) => {
 
 		caf = original;
-		return ( id ) => { caf.call( root, held.get( id )?.id ?? id ); release( id ); };
+		return function ( id ) {
+
+			if ( arguments.length === 0 || ( this ?? root ) !== root ) return caf.apply( this, arguments ); // the browser complains
+			caf.call( root, held.get( id )?.id ?? id );
+			release( id );
+
+		};
 
 	}, true );
 

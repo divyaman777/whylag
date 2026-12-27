@@ -33,6 +33,8 @@ const pictureBytes = ( source, format, type ) => {
 
 };
 
+const rowsOfBlock = ( format ) => /^(bc|etc2|eac)/.test( format ) ? 4 : Number( /^astc-\d+x(\d+)/.exec( format )?.[ 1 ] ?? 1 ); // compressed textures
+
 const extent = ( size ) => Symbol.iterator in size ? [ ...size ] : [ size.width, size.height, size.depthOrArrayLayers ];
 
 /** Function name -> size, from the arguments of the call. The names are different in WebGL and WebGPU. */
@@ -53,7 +55,7 @@ export const uploadSize = {
 	writeTexture: ( a ) => {
 
 		const { offset = 0, bytesPerRow, rowsPerImage } = a[ 2 ] || {}, [ , height = 1, depth = 1 ] = extent( a[ 3 ] ), left = a[ 1 ].byteLength - offset;
-		return bytesPerRow === undefined ? left : Math.min( left, bytesPerRow * ( rowsPerImage ?? height ) * depth );
+		return bytesPerRow === undefined ? left : Math.min( left, bytesPerRow * ( rowsPerImage ?? Math.ceil( height / rowsOfBlock( a[ 0 ]?.texture?.format ) ) ) * depth );
 
 	},
 	copyExternalImageToTexture: ( a ) => {

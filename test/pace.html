@@ -96,28 +96,32 @@ const run = ( ms, script, load ) => new Promise( ( resolve ) => {
 
 } );
 
-// name: [ milliseconds of the page, part of the heavy load for the GPU, seconds ]
+// name: [ milliseconds of the page, part of the heavy load for the GPU, seconds, pairs of rounds ]
 
-const games = { 'the GPU is the limit': [ 1, 1, 2 ], 'the page is the limit': [ 45, 0.1, 1.2 ], 'the page is the limit, 20 ms': [ 20, 0.1, 1 ], 'the page is the limit, the GPU nearly': [ 30, 0.4, 1.2 ] };
+const games = { 'the GPU is the limit': [ 1, 1, 1.3, 6 ], 'the page is the limit': [ 45, 0.1, 1.2, 3 ], 'the page is the limit, 20 ms': [ 20, 0.1, 1, 3 ], 'the page is the limit, the GPU nearly': [ 30, 0.4, 1.2, 3 ] };
 const out = [], measured = {};
 
-for ( const [ name, [ script, part, seconds ] ] of Object.entries( games ) ) {
+for ( const [ name, [ script, part, seconds, pairs ] ] of Object.entries( games ) ) {
 
-	const rows = { without: [], paced: [] };
+	// Graphics chips change their speed all the time: here the same load took between 30 and 46 ms. So each round with paceFrames() is compared only with
+	// the one directly before or after it, and the middle of all pairs counts. The order is without, with, with, without, ...
+
+	const rounds = [];
 	let skipped = 0;
 
-	for ( let i = 0; i < 6; i ++ ) {
+	for ( let i = 0; i < 2 * pairs; i ++ ) {
 
-		const pacing = i % 2 === 1 ? paceFrames() : null;
-		rows[ pacing === null ? 'without' : 'paced' ].push( await run( 1000 * seconds, script, Math.max( 1, Math.round( part * heavy ) ) ) );
+		const isPaced = i % 4 === 1 || i % 4 === 2, pacing = isPaced ? paceFrames() : null;
+		rounds.push( { isPaced, ...await run( 1000 * seconds, script, Math.max( 1, Math.round( part * heavy ) ) ) } );
 		if ( pacing !== null ) { skipped += pacing.skipped; pacing.stop(); }
 		await rest();
 
 	}
 
-	const of = ( key ) => Object.values( rows ).map( ( list ) => middle( list.map( ( r ) => r[ key ] ) ) ), [ frameBefore, frameAfter ] = of( 'frameMs' ), [ delayBefore, delayAfter ] = of( 'delayMs' ), most = Math.max( ...rows.paced.map( ( r ) => r.mostWaiting ) );
-	measured[ name ] = { ...rows, skipped };
-	out.push( { name, ok: frameAfter <= 1.05 * frameBefore + 0.5 && ( script > 10 || ( delayAfter <= 1.1 * delayBefore && most <= 3 ) ), top: `a picture every ${ frameBefore } ms without, ${ frameAfter } ms with; seen after ${ delayBefore } ms without, ${ delayAfter } ms with`, share: 0 } );
+	const paced = rounds.filter( ( r ) => r.isPaced ), without = rounds.filter( ( r ) => r.isPaced === false ), of = ( list, key ) => middle( list.map( ( r ) => r[ key ] ) );
+	const ratio = ( key ) => middle( without.map( ( r, i ) => paced[ i ][ key ] / r[ key ] ) ), frames = ratio( 'frameMs' ), delay = ratio( 'delayMs' ), most = Math.max( ...paced.map( ( r ) => r.mostWaiting ) ), before = of( without, 'frameMs' );
+	measured[ name ] = { without, paced, skipped };
+	out.push( { name, ok: ( frames - 1 ) * before <= 0.05 * before + 0.5 && ( script > 10 || ( delay <= 1.1 && most <= 3 ) ), top: `a picture every ${ before } ms without, ${ of( paced, 'frameMs' ) } ms with; seen after ${ of( without, 'delayMs' ) } ms without, ${ of( paced, 'delayMs' ) } ms with; in pairs: time per picture x ${ frames.toFixed( 2 ) }, delay x ${ delay.toFixed( 2 ) }`, share: 0 } );
 
 }
 

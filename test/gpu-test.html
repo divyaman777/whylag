@@ -4,10 +4,13 @@
 <style>
 body { margin: 0; background: #222; }
 canvas { width: 100vw; height: 100vh; display: block; }
+p { position: fixed; inset: 0; margin: 0; -webkit-backdrop-filter: blur( 24px ); backdrop-filter: blur( 24px ); }
 </style>
 <canvas id="canvas" width="1280" height="720"></canvas>
+<div id="layers"></div>
 <script type="module">
-// Checks testGpu() on this computer's graphics chip: a game with too many pixels, with too many vertices, and with too many draw calls.
+// Checks testGpu() on this computer's graphics chip: a game with too many pixels, with too many vertices, with too many draw calls, and with HTML
+// effects over it.
 // ?api=webgpu tests WebGPU. The window has to be visible.
 
 import { diagnose } from '../src/diagnose.js';
@@ -88,7 +91,7 @@ if ( webgpu ) {
 		device.queue.submit( [ encoder.finish() ] );
 		frame( n, ( pass ) => { pass.setPipeline( p3 ); pass.draw( 3 ); } );
 
-	}, 32, 1e6, 'commands', /1 draw calls and 1 calls of compute shaders per frame/ ];
+	}, 32, 1e6, 'other', /What is left: 1 calls of compute shaders per frame\. Make the compute shaders cheaper/ ];
 
 	objects = ( n ) => frame( 1, ( pass ) => { for ( let i = 0; i < n; i ++ ) { pass.setPipeline( i % 2 ? p2 : p3 ); pass.setBindGroup( 0, group ); pass.draw( 3, 1, 0, i ); } } );
 
@@ -123,27 +126,51 @@ if ( webgpu ) {
 
 }
 
+// Glass menus over the game: the browser has to draw them again for every picture, whatever the game draws. So many of them that there are less
+// than 25 pictures per second.
+
+const layers = document.getElementById( 'layers' );
+
+const cover = async ( frame ) => {
+
+	for ( let n = 2; n <= 128; n *= 2 ) {
+
+		layers.innerHTML = '<p></p>'.repeat( n );
+		const times = [];
+		await new Promise( ( resolve ) => { const loop = ( t ) => { frame(); times.push( t ); if ( times.length < 40 && t - times[ 0 ] < 1500 ) requestAnimationFrame( loop ); else resolve(); }; requestAnimationFrame( loop ); } );
+		const steady = times.slice( times.length >> 1 );
+		if ( ( steady.at( - 1 ) - steady[ 0 ] ) / ( steady.length - 1 ) > 40 ) return n;
+
+	}
+
+	return 0; // too fast for this
+
+};
+
 await measureScreen( () => pixels( 1 ) );
 const scope = diagnose(), out = [];
-const cases = { pixels: [ pixels, 32, 40000 ], geometry: [ vertices, 1e6, webgpu ? 4e9 : 2e9 ], commands: [ objects, 500, 200000 ], 'JavaScript, not the GPU': [ () => { pixels( 1 ); busy( 40 ); }, 1, 1 ], ...others };
+const cases = { pixels: [ pixels, 32, 40000 ], geometry: [ vertices, 1e6, webgpu ? 4e9 : 2e9 ], commands: [ objects, 500, 200000 ], 'JavaScript, not the GPU': [ () => { pixels( 1 ); busy( 40 ); }, 1, 1 ], ...others, 'HTML effects': [ () => pixels( 8 ), 0, 0, 'other', /backdrop-filter/ ] };
 
 for ( const [ name, [ frame, start, most, answer = name, says = /^/ ] ] of Object.entries( cases ) ) {
 
-	const load = most === 1 ? 1 : queue !== null ? await calibrateQueue( queue, frame, start, 40, most ) : await calibrate( frame, start, 40, most );
+	const load = most === 0 ? await cover( frame ) : most === 1 ? 1 : queue !== null ? await calibrateQueue( queue, frame, start, 40, most ) : await calibrate( frame, start, 40, most );
+	if ( load === 0 ) { out.push( { name, ok: true, skipped: 'this computer is too fast' } ); layers.innerHTML = ''; continue; }
 	let on = true;
 	const loop = () => { frame( load ); if ( on ) requestAnimationFrame( loop ); };
 	requestAnimationFrame( loop );
 	await wait( 300 );
 	scope.reset();
 	await wait( 700 );
-	const { main, usualFrameMs } = scope.report(), test = await scope.testGpu();
+	const { main, usualFrameMs, otherCauses } = scope.report(), test = await scope.testGpu();
 	on = false;
+	layers.innerHTML = '';
 	if ( queue !== null ) await finished( queue );
 	await wait( 300 );
 
-	// Many draw calls also keep JavaScript busy. If that is the limit, the test has to say so.
+	// Many draw calls also keep JavaScript busy. If that is the limit, the test has to say so. And Firefox draws HTML effects in a way that nobody sees
+	// anything busy. Then the advice of the recorder has to name them.
 
-	const ok = most === 1 ? test.main === null : ( test.main === answer && says.test( test.text ) ) || ( name === 'commands' && test.main === null && main !== 'gpu' );
+	const ok = most === 1 ? test.main === null : ( test.main === answer && says.test( test.text ) ) || ( name === 'commands' && test.main === null && main !== 'gpu' ) || ( most === 0 && test.main === null && main === 'idle' && says.test( otherCauses[ 0 ].hint ) );
 	out.push( { name, ok, top: test.main, share: + ( test.shares[ test.main ] || 0 ).toFixed( 2 ), load, recorder: main, usualFrameMs: + usualFrameMs.toFixed( 1 ), text: test.text } );
 
 }

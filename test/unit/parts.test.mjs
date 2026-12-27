@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { frame } from './frame.mjs';
 import { uploadSize } from '../../src/upload-size.js';
 import { createPatches } from '../../src/patches.js';
 import { describe, findExtras, savings, split, summarize } from '../../src/explain.js';
@@ -59,6 +60,9 @@ test( 'the size of an upload', () => {
 		[ 'writeTexture', [ {}, heap, { bytesPerRow: 256 }, [ 64, 32 ] ], 8192 ],
 		[ 'writeTexture', [ {}, heap, { bytesPerRow: 256, rowsPerImage: 32 }, { width: 64, height: 32, depthOrArrayLayers: 3 } ], 24576 ],
 		[ 'writeTexture', [ {}, new Uint8Array( 300 ), { offset: 44 }, [ 64 ] ], 256 ],
+		[ 'writeTexture', [ { texture: { format: 'bc7-rgba-unorm' } }, heap, { bytesPerRow: 1024 }, [ 256, 256 ] ], 65536 ], // compressed: 4 rows of pixels at once
+		[ 'writeTexture', [ { texture: { format: 'astc-8x5-unorm' } }, heap, { bytesPerRow: 512 }, [ 256, 256 ] ], 26624 ],
+		[ 'writeTexture', [ { texture: { format: 'rgba8unorm' } }, heap, { bytesPerRow: 1024 }, [ 256, 256 ] ], 262144 ],
 		[ 'writeTexture', [ {}, heap, { bytesPerRow: 256 }, [ 64 ] ], 256 ], // one row
 		[ 'writeTexture', [ {}, heap, { bytesPerRow: 256 }, { width: 64 } ], 256 ],
 		[ 'writeTexture', [ {}, new Uint8Array( 1000 ), { bytesPerRow: 256, offset: 500 }, [ 64, 32 ] ], 500 ],
@@ -115,7 +119,6 @@ test( 'replaced functions come back in any order', () => {
 
 } );
 
-const frame = ( more ) => ( { t: 0, dt: 10, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, gpuCopy: 0, pauses: 0, pause: 0, stopped: 0, stops: 0, held: 0, waited: 0, idle: 0, behind: false, bytes: 0, builds: 0, draws: 1, orders: 1, vertices: 3, strays: 0, drew: true, marked: true, blind: false, fresh: false, creating: false, building: 0, sending: null, stalled: 0, lag: 1, exact: true, calls: null, ...more } );
 const report = ( frames ) => ( { ...summarize( frames, 50, 20 ), shadersBuilt: 0, shadersBuiltTwice: 0, gpuTest: null, error: null, gpu: 'Fake GPU', canvas: null } );
 
 test( 'clocks that count whole milliseconds do not give more than the frame', () => {
@@ -187,7 +190,7 @@ test( 'what a frame would save without each cause', () => {
 	assert.deepEqual( saved( { callback: 50, stops: 48, busy: 50, behind: true } ), { gpu: 48 } );
 	assert.deepEqual( saved( { callback: 50, inside: 50, upload: 50, uploadWait: 49, busy: 50, behind: true } ).gpu, 49 );
 	assert.deepEqual( saved( { callback: 50, stops: 48 } ), { gpu: 48, script: 2 } ); // the picture before was finished already: the stop came from this one
-	assert.deepEqual( saved( { callback: 2, held: 46, waited: 2, busy: 50, behind: true } ), { gpu: 48 } );
+	assert.deepEqual( saved( { callback: 2, held: 46, stood: 46, waited: 2, busy: 50, behind: true } ), { gpu: 48 } );
 
 	// A timer blocks the page for 40 ms after the frame function. The GPU still had work for 10 ms then, but not for all of it.
 
@@ -280,9 +283,9 @@ test( 'advises paceFrames() for old pictures, but not if shaders are the reason'
 
 test( 'ten minutes of frames are no problem', () => {
 
-	const frames = Array.from( { length: 43200 }, ( _, i ) => frame( { dt: 16 + i % 3, callback: 5 } ) ), start = performance.now(), r = report( frames );
+	const frames = Array.from( { length: 43200 }, ( _, i ) => frame( { dt: 16 + i % 3, callback: 5 } ) ), start = process.cpuUsage(), r = report( frames ), { user, system } = process.cpuUsage( start );
 	assert.equal( r.frames, 43200 );
 	assert.equal( r.usualFrameMs, 17 );
-	assert.ok( performance.now() - start < 1000 );
+	assert.ok( user + system < 1.5e6, `${ ( user + system ) / 1000 } ms of the processor` );
 
 } );

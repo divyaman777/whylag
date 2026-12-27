@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { fakeBrowser } from './fake-browser.mjs';
-import { isHolding, paceFrames } from '../../src/pace.js';
+import { useZone } from './zone.mjs';
+import { paceFrames } from '../../src/pace.js';
 import { diagnose } from '../../src/diagnose.js';
 
-let browser = null, pacing = null;
-afterEach( () => { pacing?.stop(); browser?.close(); } );
+let browser = null, pacing = null, scope = null;
+afterEach( () => { pacing?.stop(); scope?.stop(); scope = null; browser?.close(); } );
 
 // Plays with a GPU that needs 45 ms per frame, and measures how many frames wait at most and how fast the game runs.
 
@@ -95,7 +96,7 @@ for ( const recorder of [ false, true ] ) test( `WebGPU in a Firefox that answer
 
 			browser = fakeBrowser( { ahead: 8, sleepy: true } );
 			browser.cost.pixels = ms;
-			const scope = recorder ? diagnose() : null;
+			scope = recorder ? diagnose() : null;
 			pacing = paceFrames();
 			let frames = 0;
 			browser.play( () => { frames ++; browser.device.createCommandEncoder(); browser.device.queue.submit( [ {} ] ); } );
@@ -185,10 +186,10 @@ const game = async ( { page, gpu, webgpu = false, ms = 4000, recorder = '', maxF
 
 	browser = fakeBrowser( { refresh: 1000 / 60, ahead: 8, ...options } );
 	browser.cost.pixels = gpu;
-	let scope = recorder === 'first' ? diagnose() : null;
+	if ( recorder === 'first' ) scope = diagnose();
 	pacing = paceFrames( { maxFrames } );
 	if ( recorder === 'last' ) scope = diagnose();
-	const r = { times: [], begins: [], lags: [], scope };
+	const r = { times: [], begins: [], lags: [] };
 
 	browser.play( ( i, gl ) => {
 
@@ -278,7 +279,7 @@ for ( const [ api, like ] of [ [ 'WebGL', 'chrome' ], [ 'WebGL', 'safari' ], [ '
 	for ( let round = 0; round < 5; round ++ ) {
 
 		await browser.run( 900 );
-		while ( isHolding() === false ) await browser.run( 1 );
+		for ( const { skipped } = pacing; pacing.skipped === skipped; ) await browser.run( 1 ); // until a call is held back
 		const before = times.length;
 		if ( webgpu ) { browser.device.lose(); browser.device = new browser.native.GPUDevice(); } else browser.context.lose();
 		browser.gpuFree = browser.time;
@@ -290,6 +291,21 @@ for ( const [ api, like ] of [ [ 'WebGL', 'chrome' ], [ 'WebGL', 'safari' ], [ '
 
 	assert.equal( browser.context.getError(), 0 );
 	assert.deepEqual( browser.errors, [] );
+
+} );
+
+test( 'the game still runs in the zone of Angular, also when it goes on before the next refresh', async () => {
+
+	browser = fakeBrowser( { refresh: 1000 / 60, ahead: 8 } );
+	const angular = useZone(), inside = [];
+	pacing = paceFrames();
+	browser.cost.pixels = 45;
+	angular.run( () => browser.play( ( i, gl ) => { inside.push( globalThis.Zone.current === angular ); gl.drawArrays( 4, 0, 3 ); } ) );
+	await browser.run( 4000 );
+	assert.ok( pacing.skipped > 100 && inside.length > 80 );
+	assert.equal( inside.indexOf( false ), - 1 );
+	pacing.stop();
+	angular.close();
 
 } );
 
@@ -357,11 +373,10 @@ for ( const stopped of [ false, true ] ) for ( const waiting of [ false, true ] 
 	const loop = () => { id = requestAnimationFrame( loop ); frames ++; browser.context.drawArrays( 4, 0, 3 ); };
 	id = requestAnimationFrame( loop );
 	await browser.run( 1000 );
-	assert.equal( isHolding(), waiting );
+	assert.equal( pacing.skipped > 0, waiting );
 	if ( stopped ) pacing.stop();
 	const before = frames;
 	cancelAnimationFrame( id );
-	assert.equal( isHolding(), false );
 	await browser.run( 1000 );
 	assert.equal( frames, before );
 	if ( stopped ) for ( const name of [ 'requestAnimationFrame', 'cancelAnimationFrame' ] ) assert.equal( globalThis[ name ], browser.native[ name ] );
@@ -371,12 +386,11 @@ for ( const stopped of [ false, true ] ) for ( const waiting of [ false, true ] 
 test( 'after stop(), what is held back runs once, at the next refresh', async () => {
 
 	const { begins } = await game( { page: 2, gpu: 300, ms: 1300, ahead: 1000 } ), before = begins.length;
-	assert.equal( isHolding(), true );
+	assert.ok( pacing.skipped > 0 );
 	pacing.stop();
 	const end = browser.time + 17;
 	while ( begins.length === before && browser.time < end ) await browser.run( 1 );
 	assert.equal( begins.length, before + 1 );
-	assert.equal( isHolding(), false );
 	for ( const name of [ 'requestAnimationFrame', 'cancelAnimationFrame' ] ) assert.equal( globalThis[ name ], browser.native[ name ] );
 	await browser.run( 170 );
 	assert.ok( begins.length - before >= 8, `${ begins.length - before } frames in 170 ms` ); // now every refresh again
@@ -393,9 +407,21 @@ test( 'a page that is hidden meanwhile goes on once at most', async () => {
 
 } );
 
+for ( const recorder of [ 'first', 'last' ] ) for ( const [ page, gpu ] of [ [ 3, 45 ], [ 3, 30 ], [ 10, 25 ] ] ) test( `the recorder sees the frames of the game, not those of the screen, started ${ recorder }: page ${ page } ms, GPU ${ gpu } ms`, async () => {
+
+	const { begins } = await game( { page, gpu, recorder, ahead: 3 } );
+	scope.reset();
+	const from = begins.length;
+	await browser.run( 4000 );
+	const real = begins.slice( from ).map( ( t, i ) => t - begins[ from + i - 1 ] ).slice( 1 ), seen = scope.frames().map( ( f ) => f.ms ).slice( 1 );
+	assert.ok( Math.abs( seen.length - real.length ) <= 1, `${ seen.length } instead of ${ real.length }` );
+	assert.ok( Math.abs( Math.max( ...seen ) - Math.max( ...real ) ) < 1, `the longest takes ${ Math.max( ...seen ) } instead of ${ Math.max( ...real ) }` );
+
+} );
+
 for ( const recorder of [ 'first', 'last' ] ) for ( const webgpu of [ false, true ] ) test( `the recorder sees the drawing inside the frame function, started ${ recorder }: ${ webgpu ? 'WebGPU' : 'WebGL' }`, async () => {
 
-	const { scope, begins } = await game( { page: 5, gpu: 45, webgpu, recorder } ), r = scope.report();
+	const { begins } = await game( { page: 5, gpu: 45, webgpu, recorder } ), r = scope.report();
 	scope.stop();
 	assert.equal( r.drawnOutside, 0 );
 	assert.ok( Math.abs( r.drawnFrames - begins.length ) <= 2, `${ r.drawnFrames } of ${ begins.length }` );

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { fakeBrowser } from './fake-browser.mjs';
+import { frame } from './frame.mjs';
 import { diagnose } from '../../src/diagnose.js';
 import { findExtras, findStops, savings, summarize } from '../../src/explain.js';
 
@@ -152,9 +153,176 @@ test( 'how old a picture is counts only if the page was free to see it', async (
 
 } );
 
+// An effect that is too much for the GPU: 24 of 110 pictures take 50 ms, with as many draw calls as the others. Meanwhile there is something else that
+// costs little. Without the effect, everything would be fast; without the other thing, nearly nothing would change.
+
+const small = {
+
+	'a small new shader in every third picture': ( i, gl ) => { if ( i % 3 === 0 ) gl.linkProgram( gl.createProgram() ); },
+	'a small new shader in every third picture, used at once': ( i, gl ) => { if ( i % 3 === 0 ) { const program = gl.createProgram(); gl.linkProgram( program ); gl.useProgram( program ); } },
+	'a question in every picture': ( i, gl ) => { gl.getParameter( 0x0C11 ); },
+	'both': ( i, gl ) => { gl.getParameter( 0x0C11 ); if ( i % 3 === 0 ) gl.linkProgram( gl.createProgram() ); }
+
+};
+
+for ( const [ name, work ] of Object.entries( small ) ) for ( const like of [ 'chrome', 'firefox', 'safari' ] ) test( `a heavy effect is the reason, and not ${ name } (${ like })`, async () => {
+
+	for ( const lead of [ 60, 110 ] ) for ( const ahead of [ 2, 3 ] ) {
+
+		start( { like, ahead, lead, refresh: 6 } );
+		browser.cost.build = 3;
+		browser.play( ( i, gl ) => { const isHeavy = i % 110 >= 60 && i % 110 < 84; browser.cost.pixels = isHeavy ? 50 : 3; browser.busy( 1 ); if ( isHeavy ) work( i, gl ); triangle( gl ); } );
+		await browser.run( 800 );
+		scope.reset();
+		await browser.run( 6000 );
+		assert.equal( scope.report().main, 'gpu', `lead ${ lead }, ${ ahead } ahead: ${ says() }` );
+		assert.ok( shareOf( 'gpu' ) > 0.5, `lead ${ lead }, ${ ahead } ahead: ${ says() }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// A new shader in every third picture, used one picture later. Many drivers finish a shader only at the first draw call (Metal, Direct3D). Then light
+// drawing with heavy shaders looks like heavy drawing with light shaders, in every number that a page can get. So the library must not promise that it is
+// the drawing: it names the shaders, and says that this cannot be told as long as nearly every picture has new ones.
+
+test( 'says so if new shaders and heavy drawing cannot be told apart', async () => {
+
+	const hint = () => { const r = scope.report(); return ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ].hint; };
+
+	const play = async ( { like, ahead }, { heavy, build, firstDraw }, every = 3 ) => {
+
+		start( { like, ahead, lead: 60, silent: like === 'chrome', refresh: 6 } );
+		Object.assign( browser.cost, { build, firstDraw } );
+		let next = null;
+
+		browser.play( ( i, gl ) => {
+
+			const isEffect = i % 110 >= 60 && i % 110 < 84;
+			browser.cost.pixels = isEffect ? heavy : 3;
+			browser.busy( 1 );
+			if ( next !== null ) { gl.useProgram( next ); gl.drawArrays( 0, 0, 1 ); next = null; }
+			if ( isEffect && i % every === 0 ) gl.linkProgram( next = gl.createProgram() );
+			gl.useProgram( null );
+			triangle( gl );
+
+		} );
+
+		await browser.run( 800 );
+		scope.reset();
+		await browser.run( 6000 );
+
+	};
+
+	for ( const like of [ 'chrome', 'safari' ] ) for ( const ahead of [ 2, 3 ] ) {
+
+		const name = `${ like }, ${ ahead } ahead`;
+
+		for ( const heavy of [ 40, 60 ] ) {
+
+			await play( { like, ahead }, { heavy, build: 5, firstDraw: 0 } );
+			assert.match( hint(), /cannot be told how long drawing alone takes.*run testGpu\(\)/, `${ name }, heavy drawing: ${ says() }` );
+			scope.stop();
+			browser.close();
+
+		}
+
+		for ( const [ build, firstDraw ] of [ [ 100, 60 ], [ 60, 60 ], [ 40, 80 ], [ 150, 30 ], [ 60, 20 ], [ 20, 60 ] ] ) {
+
+			await play( { like, ahead }, { heavy: 3, build, firstDraw } );
+			assert.match( scope.report().main, /^(shader|building)$/, `${ name }, shader ${ build } + ${ firstDraw } ms: ${ says() }` );
+			assert.ok( shareOf( 'shader' ) + shareOf( 'building' ) > 0.75 && shareOf( 'gpu' ) < 0.1, `${ name }, shader ${ build } + ${ firstDraw } ms: ${ says() }` );
+			scope.stop();
+			browser.close();
+
+		}
+
+		await play( { like, ahead }, { heavy: 3, build: 150, firstDraw: 30 }, 24 ); // one in the whole effect: all others show how long drawing takes
+		assert.doesNotMatch( hint(), /cannot be told/, name );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// Macs build an old shader again when it is first drawn with blending or into another kind of render target. That takes 420 to 700 ms on a Mac mini M4, in
+// Safari, Chrome and Firefox. Nobody can see it from the page, so it looks like a picture that is too much for the GPU.
+
+test( 'tells about shaders that are built at a draw call if a single picture takes very long', async () => {
+
+	const hint = () => { const { steady, causes, otherCauses } = scope.report(); return ( steady || causes.length === 0 ? otherCauses : causes )[ 0 ].hint; };
+
+	const play = async ( like, prepare ) => {
+
+		start( { like, ahead: 2, refresh: 6, silent: like === 'chrome' } );
+		const programs = Array.from( { length: 8 }, () => ( { ready: 0, drawn: true } ) );
+		browser.cost.pixels = 0.5;
+		browser.play( ( i, gl ) => { prepare( i, programs ); browser.busy( 1 ); for ( const program of programs ) { gl.useProgram( program ); triangle( gl ); } } );
+		await browser.run( 5000 );
+		assert.equal( scope.report().main, 'gpu', `${ like }: ${ says() }` );
+
+	};
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) {
+
+		await play( like, ( i, programs ) => { browser.cost.firstDraw = 150; if ( i === 200 ) programs[ 3 ].drawn = programs[ 5 ].drawn = false; } );
+		assert.match( hint(), /^These were single pictures, and they did not draw more.*first time.*built a shader/ );
+		scope.stop();
+		browser.close();
+
+		await play( like, ( i ) => { browser.cost.pixels = i % 200 >= 100 && i % 200 < 130 ? 12 : 0.5; } ); // an effect of 30 pictures is something else
+		assert.doesNotMatch( hint(), /single pictures/ );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+test( 'one very heavy picture is the reason, and not the question that waits for it as in all the others', async () => {
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) {
+
+		start( { like, ahead: 2, lead: 20, refresh: 6 } );
+		browser.play( ( i, gl ) => { browser.cost.pixels = i % 60 === 30 ? 120 : 5; gl.getParameter( 0x0C11 ); triangle( gl ); } );
+		await browser.run( 800 );
+		scope.reset();
+		await browser.run( 6000 );
+		assert.equal( scope.report().main, 'gpu', `${ like }: ${ says() }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// But a question that comes now and then costs what it says.
+
+test( 'a rare question is the reason for its wait, although the GPU is slow', async () => {
+
+	const picture = new Uint8Array( 3840 * 2160 * 4 );
+
+	for ( const like of [ 'chrome', 'firefox' ] ) {
+
+		start( { like, ahead: 3, refresh: 6 } );
+		Object.assign( browser.cost, { pixels: 18, trip: 22 } );
+		browser.play( ( i, gl ) => { triangle( gl ); if ( i % 40 === 20 ) gl.readPixels( 0, 0, 3840, 2160, 6408, 5121, picture ); } ); // copying a large picture takes time as well
+		await browser.run( 800 );
+		scope.reset();
+		await browser.run( 6000 );
+		assert.equal( scope.report().main, 'read', `${ like }: ${ says() }` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
 // Below: frames as a browser has recorded them
 
-const frame = ( more ) => ( { t: 0, dt: 10, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, pause: 0, stopped: 0, stops: 0, held: 0, waited: 0, idle: 0, behind: false, bytes: 0, builds: 0, draws: 1, orders: 1, vertices: 3, strays: 0, drew: true, marked: true, blind: false, fresh: false, creating: false, building: 0, sending: null, stalled: 0, lag: 1, exact: true, calls: null, ...more } );
 const waits = ( dt ) => frame( { dt, waited: dt, busy: dt, behind: true } );
 
 // Firefox with a slow GPU: during 90 ms of JavaScript, the GPU has finished everything. Then two pictures are let through at once, the third one waits
@@ -189,12 +357,61 @@ for ( const [ what, news, work ] of [ [ 'was in time', 0, 0 ], [ 'was in time, o
 
 } );
 
+// Only Safari stands still after the frame function until the GPU has caught up, and only in WebGPU: for 68 percent of the time in the recordings, in Chrome
+// and Firefox for 0. If the page is busy there, that is its own work, for example the layout of a score that changes.
+
+test( 'page layout beside a busy GPU is not waiting for the GPU', async () => {
+
+	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) for ( const [ layout, main, gpu ] of [ [ 25, 'gpu', 1 - 30 / 40 ], [ 50, 'outside', 0 ] ] ) {
+
+		start( { like, ahead: 2, refresh: 6 } );
+		Object.assign( browser.cost, { pixels: 40, layout } );
+		browser.play( ( i, gl ) => { browser.busy( 5 ); triangle( gl ); } );
+		await browser.run( 800 );
+		scope.reset();
+		await browser.run( 4000 );
+		assert.equal( scope.report().main, main, `${ like }, layout ${ layout } ms: ${ says() }` );
+		near( shareOf( 'gpu' ), gpu, 0.1, `${ like }, layout ${ layout } ms: ${ says() }: GPU` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// Chrome with a slow GPU: every upload has to wait for room until an older picture is drawn. The page hears of that picture only after the next frame
+// function, so it does not see that something older was open. But waiting for a copy never takes four times as long as the copying itself.
+
+test( 'an upload that waits for older pictures is not the reason', () => {
+
+	const play = ( heard ) => {
+
+		const frames = Array.from( { length: 40 }, ( _, k ) => frame( { t: 1000 + 57 * k, dt: 57, callback: 56.6, inside: 56.4, upload: 56.4, uploadWait: 45, gpuCopy: 4.6, waited: 0.4, bytes: 16 << 20, sent: 1056.6 + 57 * k, end: 1056.6 + 57 * k + heard } ) );
+		findExtras( frames, 5000 );
+		return summarize( frames, 50, 20 );
+
+	};
+
+	const { main, causes } = play( 114 );
+	assert.equal( main, 'gpu' );
+	near( causes[ 0 ].share, 45.4 / 57, 0.05, 'the GPU' ); // measured: 0.81
+	assert.equal( play( 1 ).main, 'upload' ); // a slow computer whose GPU has nothing to do
+
+} );
+
 test( 'a pause between draw calls was the browser only if one of about the same length is proven', () => {
 
 	const stops = ( ...list ) => { const frames = list.map( ( [ pause, stopped ] ) => frame( { dt: 100, callback: 90, pause, pauses: pause, stopped, busy: 90, behind: true } ) ); findStops( frames ); return frames.map( ( f ) => f.stops ); };
 	assert.deepEqual( stops( [ 30, 0 ], [ 0, 28 ], [ 60, 0 ], [ 0, 62 ], [ 45, 0 ], [ 10, 0 ], [ 0, 0 ] ), [ 30, 0, 60, 0, 0, 0, 0 ] ); // two kinds of stops, and JavaScript
 	assert.deepEqual( stops( [ 30, 0 ], [ 45, 0 ] ), [ 0, 0 ] ); // nothing is proven
 	assert.deepEqual( stops( [ 30, 26 ], [ 60, 0 ] ), [ 30, 0 ] ); // by the frame itself
+
+	// Two older pictures were still open when the page had ordered this one, and not fewer than before: the page cannot be the slowest part.
+
+	const open = ( ...list ) => { const frames = list.map( ( [ pause, older ] ) => frame( { dt: 100, callback: 90, pause, pauses: pause, older, busy: 90, behind: true } ) ); findStops( frames ); return frames.map( ( f ) => f.stops ); };
+	assert.deepEqual( open( [ 30, 2 ], [ 30, 2 ], [ 70, 1 ] ), [ 30, 30, 0 ] );
+	assert.deepEqual( open( [ 30, 1 ], [ 30, 1 ] ), [ 0, 0 ] ); // one can be open although the page is the slowest
+	assert.deepEqual( open( [ 0, 4 ], [ 80, 2 ] ), [ 0, 0 ] ); // the GPU has worked off some meanwhile: slow JavaScript
 
 	// What is proven is waiting for the GPU, the rest is the page.
 

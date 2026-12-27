@@ -4,7 +4,7 @@
 
 globalThis.stutterscope?.close?.();
 
-const { originalOf, createPatches } = ( () => {
+const { originalOf, nativeOf, createPatches } = ( () => {
 
 /**
  * Replaces browser functions and puts them back. All parts of the library share one list, so they can be started and stopped in any order.
@@ -13,7 +13,13 @@ const { originalOf, createPatches } = ( () => {
 const owners = new WeakMap(); // object -> Map( name -> { original, own, layers, current } )
 
 /** The browser's own function, also while it is replaced. */
-const originalOf = ( owner, name ) => owners.get( owner )?.get( name )?.original ?? owner?.[ name ];
+const originalOf = ( owner, name ) => { const entry = owners.get( owner )?.get( name ); return entry?.layers.length > 0 ? entry.original : owner?.[ name ]; };
+
+/**
+ * A browser function for this library's own tasks. In an Angular page, zone.js has replaced some of them, and Angular checks the whole page after
+ * every task. That must not happen for these.
+ */
+const nativeOf = ( name ) => globalThis[ globalThis.Zone?.__symbol__?.( name ) ] ?? originalOf( globalThis, name );
 
 function createPatches() {
 
@@ -34,7 +40,7 @@ function createPatches() {
 
 		if ( entry === undefined || entry.current !== owner[ name ] ) {
 
-			entry = { original: owner[ name ], own: Object.hasOwn( owner, name ), layers: [], current: owner[ name ] };
+			entry = { original: owner[ name ], own: Object.prototype.hasOwnProperty.call( owner, name ), layers: [], current: owner[ name ] };
 			names.set( name, entry );
 
 		}
@@ -86,7 +92,7 @@ function apply( owner, name, entry ) {
 
 }
 
-return { originalOf, createPatches };
+return { originalOf, nativeOf, createPatches };
 
 } )();
 
@@ -114,21 +120,21 @@ const { isHolding, paceFrames } = ( () => {
 const TOO_LONG = 2000; // milliseconds. Rather an old picture than a game that stands still, whatever the reason.
 const FORGET = 0.99; // a long pause counts a little less with every frame after it
 
-let holding = 0;
+const running = new Set(); // for each paceFrames(): the function that decides about a refresh of the screen
 
-/** Does a game loop wait for the GPU? Then its frame is not over yet, although the screen goes on. */
-const isHolding = () => holding > 0;
+/** Are the game loops held back at this refresh of the screen? Then their frame is not over yet. */
+const isHolding = ( time ) => { let held = false; for ( const isHeld of running ) if ( isHeld( time ) ) held = true; return held; };
 
 function paceFrames( { maxFrames = 3 } = {} ) {
 
-	const root = globalThis, { replace, restore } = createPatches(), now = () => performance.now();
+	const root = globalThis, { replace, restore } = createPatches(), now = () => performance.now(), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' );
 	const most = Math.max( 1, maxFrames ), waiting = [], drawing = new WeakSet(), held = new Map(); // held: number of a call that waits for the GPU -> the browser's new number for it, and what to do
 	let raf, caf, used = new Set(), current = null, stopped = false, looking = false;
 	let refresh = null, full = false, early = false; // the last refresh of the screen, whether its calls are held back, and whether a loop has gone on after it
 	let frame = null, began = 0; // what the loops have drawn together, and when they began
 	let gpu = 0, pause = 0, freed = 0; // milliseconds that the GPU needs for a frame, and that pass from its end until the page has prepared another, at most. When the page heard of the last one
 
-	const pacing = { skipped: 0, stop: () => { if ( stopped === false ) { stopped = true; holding -= held.size; leave(); } } };
+	const pacing = { skipped: 0, stop: () => { if ( stopped === false ) { stopped = true; running.delete( isHeld ); leave(); } } };
 	const leave = () => { if ( stopped && held.size === 0 ) { restore(); channel.port1.close(); } }; // what is held back can still be cancelled until it runs, at the next refresh
 
 	// Firefox before version 164 tells only with the next submit(), or up to 100 ms late, that the GPU has finished. Empty ones help.
@@ -146,7 +152,7 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 	replace( root.GPUDevice?.prototype, 'createCommandEncoder', ( original ) => function () {
 
-		if ( met.has( this ) === false ) { met.add( this ); this.lost?.then( () => { lost.add( this.queue ); goOn(); } ); }
+		if ( this && met.has( this ) === false ) { met.add( this ); this.lost?.then( () => { lost.add( this.queue ); goOn(); } ); }
 		return original.apply( this, arguments );
 
 	} );
@@ -191,9 +197,9 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 			if ( target.fenceSync === undefined ) {
 
 				const done = () => { mark.done = true; goOn(); };
-				const wake = () => { if ( isDone( mark ) || stopped ) return; submit.call( target, [] ); setTimeout( wake, 4 ); };
+				const wake = () => { if ( isDone( mark ) || stopped ) return; submit.call( target, [] ); later.call( root, wake, 4 ); };
 				target.onSubmittedWorkDone().then( done, done );
-				if ( sleepy ) setTimeout( wake, 0 );
+				if ( sleepy ) later.call( root, wake, 0 );
 
 			} else {
 
@@ -220,7 +226,7 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 	};
 
-	const follow = ( call, rounds ) => { if ( current !== call ) return; if ( rounds > 0 ) queueMicrotask( () => follow( call, rounds - 1 ) ); else settle(); };
+	const follow = ( call, rounds ) => { if ( current !== call ) return; if ( rounds > 0 ) soon.call( root, () => follow( call, rounds - 1 ) ); else settle(); };
 
 	// What is held back goes on right after the news, not only at the next refresh: the GPU could run dry until then. In a hidden page this
 	// happens once at most, because the next call comes only when the page is visible again.
@@ -228,10 +234,11 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 	const goOn = () => {
 
 		if ( stopped || held.size === 0 || isFull() ) return;
+		full = false;
 		early = true;
 		frame = null;
 		began = now();
-		for ( const id of held.keys() ) queueMicrotask( () => held.get( id )?.run() ); // each one alone, so that an error in one does not stop the others
+		for ( const id of held.keys() ) soon.call( root, () => held.get( id )?.run() ); // each one alone, so that an error in one does not stop the others
 
 	};
 
@@ -245,11 +252,35 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 		goOn();
 		looking = stopped === false && held.size > 0 && waiting.length > 0 && waiting[ 0 ].marks.some( ( { sync } ) => sync !== null );
-		if ( looking ) setTimeout( look, 1 );
+		if ( looking ) later.call( root, look, 1 );
 
 	};
 
-	const release = ( id ) => { if ( held.delete( id ) && stopped === false ) holding --; leave(); };
+	const release = ( id ) => { held.delete( id ); leave(); };
+
+	// All calls of one refresh are one frame. They are held back together or not at all.
+
+	const isHeld = ( time ) => {
+
+		if ( time !== refresh ) {
+
+			refresh = time;
+			began = now();
+			frame = null;
+
+			// What was drawn after the last refresh is shown now. If the loop drew the next picture already, nobody would see this one. It can do so
+			// right after the refresh. When the GPU has nothing to do, one picture is given up, to get back to the usual order.
+
+			full = isFull() || ( early && waiting.length > 0 );
+			early = false;
+
+		}
+
+		return full;
+
+	};
+
+	running.add( isHeld );
 
 	// Inside the recorder of diagnose(), so that it sees what the game does and not what is held back.
 
@@ -257,9 +288,9 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 		raf = original;
 
-		return ( callback ) => {
+		return function ( callback ) {
 
-			if ( stopped || typeof callback !== 'function' ) return raf.call( root, callback ); // the browser complains about the latter
+			if ( stopped || typeof callback !== 'function' || ( this ?? root ) !== root ) return raf.apply( this, arguments ); // the browser complains about the last two
 
 			// Some games pass a new function every time. A loop that was started by a drawing one belongs to it.
 
@@ -277,29 +308,13 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 			const tick = ( time ) => {
 
-				// All calls of one refresh are one frame. They are held back together or not at all.
-
-				if ( time !== refresh ) {
-
-					refresh = time;
-					began = now();
-					frame = null;
-
-					// What was drawn after the last refresh is shown now. If the loop drew the next picture already, nobody would see this one. It
-					// can do so right after the refresh. When the GPU has nothing to do, one picture is given up, to get back to the usual order.
-
-					full = isFull() || ( early && waiting.length > 0 );
-					early = false;
-
-				}
-
-				if ( stopped || full === false || ( drawing.has( callback ) === false && ! parent?.draws ) ) { run( time ); return; }
+				if ( stopped || isHeld( time ) === false || ( drawing.has( callback ) === false && ! parent?.draws ) ) { run( time ); return; }
 
 				// If it goes on before the next refresh, it still gets the time of this one. So the time never runs backwards for the game.
 
 				pacing.skipped ++;
-				if ( held.has( own.id ) === false ) holding ++;
-				held.set( own.id, { id: raf.call( root, tick ), run: () => run( time ) } );
+				const zone = root.Zone?.__symbol__ === undefined ? null : root.Zone.current; // Angular has to notice that its code runs
+				held.set( own.id, { id: raf.call( root, tick ), run: zone === null ? () => run( time ) : () => zone.run( run, undefined, [ time ] ) } );
 				listen();
 
 			};
@@ -313,7 +328,13 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 	replace( root, 'cancelAnimationFrame', ( original ) => {
 
 		caf = original;
-		return ( id ) => { caf.call( root, held.get( id )?.id ?? id ); release( id ); };
+		return function ( id ) {
+
+			if ( arguments.length === 0 || ( this ?? root ) !== root ) return caf.apply( this, arguments ); // the browser complains
+			caf.call( root, held.get( id )?.id ?? id );
+			release( id );
+
+		};
 
 	}, true );
 
@@ -390,6 +411,8 @@ const pictureBytes = ( source, format, type ) => {
 
 };
 
+const rowsOfBlock = ( format ) => /^(bc|etc2|eac)/.test( format ) ? 4 : Number( /^astc-\d+x(\d+)/.exec( format )?.[ 1 ] ?? 1 ); // compressed textures
+
 const extent = ( size ) => Symbol.iterator in size ? [ ...size ] : [ size.width, size.height, size.depthOrArrayLayers ];
 
 /** Function name -> size, from the arguments of the call. The names are different in WebGL and WebGPU. */
@@ -410,7 +433,7 @@ const uploadSize = {
 	writeTexture: ( a ) => {
 
 		const { offset = 0, bytesPerRow, rowsPerImage } = a[ 2 ] || {}, [ , height = 1, depth = 1 ] = extent( a[ 3 ] ), left = a[ 1 ].byteLength - offset;
-		return bytesPerRow === undefined ? left : Math.min( left, bytesPerRow * ( rowsPerImage ?? height ) * depth );
+		return bytesPerRow === undefined ? left : Math.min( left, bytesPerRow * ( rowsPerImage ?? Math.ceil( height / rowsOfBlock( a[ 0 ]?.texture?.format ) ) ) * depth );
 
 	},
 	copyExternalImageToTexture: ( a ) => {
@@ -426,7 +449,7 @@ return { arrayBytes, uploadSize };
 
 } )();
 
-const { CAUSES, findExtras, findStops, split, savings, habits, summarize, describe } = ( () => {
+const { CAUSES, COARSE, findExtras, findStops, split, savings, habits, summarize, describe } = ( () => {
 
 /**
  * Turns recorded frames into an answer. No browser functions are used here.
@@ -444,17 +467,23 @@ const CAUSES = {
 	upload: [ 'Copying data to the GPU', 'Upload less per frame: spread loading over frames, compress textures, update only what changed.' ],
 	script: [ 'The page\'s own JavaScript', 'Record a CPU profile: game logic, scene updates, many separate objects or shader text generation take too long.' ],
 	gpu: [ 'The GPU could not keep up', 'Draw fewer pixels (render scale, multisampling, effects), less geometry or fewer draw calls. testGpu() measures which of them matters.' ],
-	idle: [ 'Nothing was busy: the page and the GPU waited for the next picture', 'The browser, the screen or the game itself limits the frame rate: battery saver, a slow screen, a frame limit in the code. Safari shows only 30 pictures per second in low power mode, and in a page that is embedded in another site until somebody clicks. If the page needs only slightly more time than one refresh of the screen, a small saving is enough.' ],
+	idle: [ 'Nothing was busy: the page and the GPU waited for the next picture', 'The browser, the screen or the game itself limits the frame rate: battery saver, a slow screen, a frame limit in the code, or HTML effects over the game such as backdrop-filter, which Firefox draws by itself. Safari shows only 30 pictures per second in low power mode, and in a page that is embedded in another site until somebody clicks. If the page needs only slightly more time than one refresh of the screen, a small saving is enough.' ],
 	outside: [ 'The page was busy outside its frame function', 'Look at timers, events, loading, decoding, garbage collection and page layout, or at other programs on the computer.' ]
 };
 
 const WORK = [ 'shader', 'pipeline', 'read', 'upload', 'script', 'outside' ]; // what keeps the page itself busy
 const DRAWS = [ 'gpu', 'idle' ]; // what is no stall
+const NEW = [ 'shader', 'building', 'pipeline' ]; // new shaders
 const COARSE = 5; // milliseconds. With such a clock nothing can be said.
 const MIB = 1048576, MUCH_DATA = 4 * MIB, MANY_DRAWS = 3000; // in one frame
 const FEW = 5, MANY = 15, NEAR = 120; // frames that show what is usual, and how far away they may be
+const ROW = 7; // pictures that are looked at together, see findExtras()
+const SINGLE = 5, SINGLE_MS = 50; // times the usual, and at least so long: a picture that is not like the others
+const LONG = 2; // times the copying itself. Waiting for the copies of older data took 1.1 times as long at most, in all browsers.
+const STOCK = 3; // pictures. So many can wait for the GPU before a browser holds the page back: about 3 in Firefox and Safari, up to 5 in Chrome.
 const FEW_DRAWS = 100, FEW_VERTICES = 1e5; // Every GPU for games does this in about a millisecond.
 const SKIPPED = 2.5, SKIP = 10; // times the usual, milliseconds. If the page had nothing to do for so long, the browser has skipped at least one picture.
+const STAGES = 2; // of the browser's graphics side
 const ALIKE = 1.25; // Two stops are about as long if one takes at most so many times as long as the other.
 const WAITING = 0.03; // of a frame. If the page waited for less than this, it did not wait for the GPU.
 const LIMITED = 0.15; // The GPU counts as the limit of a frame if it had nothing to do for less than this part of it.
@@ -523,6 +552,15 @@ const count = ( n ) => Math.round( n ).toLocaleString( 'en-US' );
  *
  * `f.stalled`: the page had nothing to do for much longer than usual, because the browser was too busy with new shaders to show a picture. That
  * happens in Chrome if a page asks for many pipelines at once. And WebGL 1 does not tell when the GPU has finished, so there it looks like this too.
+ *
+ * `f.drawing`: how long the GPU needs for the pictures around this one at least, also while an effect makes them heavier.
+ *
+ * `f.mixed`: too many pictures there have something to do with new shaders or large data. So nobody can tell how long drawing alone takes.
+ *
+ * `f.single`: the page waited for a single picture that took far longer than all around it, although it draws about as much.
+ *
+ * `f.blocked`: how long an upload had to wait for older pictures. Large data has to wait for room until the graphics process has worked off what
+ * came before. If that takes much longer than the copying, and the last picture was still not finished afterwards, then it is held up by the GPU.
  */
 function findExtras( frames, now, before = 0 ) {
 
@@ -530,8 +568,9 @@ function findExtras( frames, now, before = 0 ) {
 
 	frames.forEach( ( f, i ) => {
 
-		f.building = f.stalled = 0;
+		f.building = f.stalled = f.blocked = f.drawing = 0;
 		f.sending = null;
+		f.mixed = f.single = false;
 		if ( f.idle <= SKIP || isFresh( f, i ) === false ) return;
 		const idle = ( x ) => x.idle, usual = around( frames, i, ( x, k ) => isFresh( x, k ) === false, idle ) ?? around( frames, i, () => true, idle, SHORTER ) ?? 0;
 		if ( f.idle > SKIPPED * usual && f.idle - usual > SKIP ) f.stalled = f.idle - usual;
@@ -542,12 +581,13 @@ function findExtras( frames, now, before = 0 ) {
 
 		if ( f.marked === false ) continue; // WebGL 1
 		const from = Math.max( before, f.sent ), until = Math.max( from, f.end || now );
-		pictures.push( { f, from, until, ms: f.readWait + until - from, cause: null } );
+		pictures.push( { f, from, until, ms: f.readWait + until - from, cause: null, least: 0 } );
+		if ( f.uploadWait > LONG * ( f.upload - f.uploadWait ) && before - f.sent > 0.5 * f.dt ) f.blocked = f.uploadWait;
 		before = until;
 
 	}
 
-	const isSpecial = ( f ) => mayBuild( f ) || f.bytes >= MUCH_DATA;
+	const own = ( x ) => x.ms, busyPage = ( { f } ) => f.dt - f.waited - f.idle, isSpecial = ( f ) => mayBuild( f ) || f.bytes >= MUCH_DATA;
 	const isLess = ( f, most ) => mayBuild( f ) === false && f.bytes <= most, similar = ( f ) => Math.max( MUCH_DATA, ALIKE * f.bytes );
 
 	// A picture of the menu does not show how long one of the level would take without new data. So only pictures that draw about as much count.
@@ -568,13 +608,62 @@ function findExtras( frames, now, before = 0 ) {
 
 	}
 
+	// An effect can make some pictures heavier, although as much is drawn as before. How to know that it was not the new shader or the new data? A shader
+	// delays the news about one picture: the oldest one that is not finished. Large data delay its own as well, because the GPU has to copy too. And
+	// if the page itself is busy for longer than in the other frames, it hears late of one. All others come in time or at once. So if more pictures
+	// than that took long, one after the other, then drawing them took so long.
+
+	// If the news of several pictures comes together, the first one seems to have taken all the time. The others prove nothing.
+
+	const isMeasured = ( { f, from, until } ) => until - from >= 1 || from <= f.sent;
+
+	const rows = pictures.map( ( _, from ) => {
+
+		const row = pictures.slice( from, from + ROW ), times = row.map( ( x ) => x.until - x.from ).sort( ( a, b ) => b - a ), most = middle( row.map( busyPage ) ) + SKIP;
+		let late = 0; // how many of them can be late for such a reason. What was ordered before the last one was finished counts as well.
+		for ( let k = from; k < pictures.length && ( k < from + ROW || pictures[ k ].f.sent < row[ row.length - 1 ].until ); k ++ ) if ( isSpecial( pictures[ k ].f ) || busyPage( pictures[ k ] ) > most ) late += pictures[ k ].f.bytes >= MUCH_DATA ? 2 : 1;
+		const rest = times.slice( late ), isEven = rest.length > 0 && times[ times.length - 1 ] > 0.5 * times[ 0 ], isEnough = rest.length >= 3 || isEven;
+		return { isKnown: isEven || row.filter( isMeasured ).length - late >= 3, ms: isEnough ? add( rest, ( ms ) => ms ) / rest.length : 0, wait: middle( row.map( ( x ) => x.f.readWait ) ) };
+
+	} );
+
+	pictures.forEach( ( p, k ) => {
+
+		const near = rows.slice( Math.max( 0, k - ROW + 1 ), k + 1 ), { ms, wait } = near.reduce( ( a, b ) => b.ms > a.ms ? b : a );
+		p.f.drawing = ms;
+		p.f.mixed = near.every( ( row ) => row.isKnown === false );
+		p.least = ms + wait;
+
+	} );
+
 	let i = 0, group = [];
+
+	// The frames that a picture was on its way in. The pictures have to come in their order.
+
+	const during = ( from, until ) => {
+
+		while ( i < frames.length && frames[ i ].t + frames[ i ].dt <= from ) i ++;
+		let k = i;
+		while ( k < frames.length && frames[ k ].t < until ) k ++;
+		return frames.slice( i, k );
+
+	};
+
+	pictures.forEach( ( { f, from, until }, k ) => {
+
+		if ( until - from < SINGLE_MS || isSpecial( f ) ) return;
+		const usual = around( pictures, k, ( x ) => isScene( x.f, f ) ? true : undefined, ( x ) => x.until - x.from );
+		if ( usual !== null && until - from > SINGLE * usual ) for ( const x of during( from, until ) ) x.single = true;
+
+	} );
+
+	i = 0;
 
 	pictures.forEach( ( p, k ) => {
 
 		group.push( p );
 		if ( p.cause !== null ) return;
-		const together = group, { f } = p, own = ( x ) => x.ms, find = ( most ) => around( pictures, k, ( x ) => isScene( x.f, f ) ? x.cause === null && isLess( x.f, most ) : undefined, own );
+		const together = group, { f } = p, find = ( most ) => around( pictures, k, ( x ) => isScene( x.f, f ) ? x.cause === null && isLess( x.f, most ) : undefined, own );
 		group = [];
 		if ( isSpecial( f ) === false ) return;
 
@@ -585,6 +674,7 @@ function findExtras( frames, now, before = 0 ) {
 		const measured = usual !== null;
 		if ( mayBuild( f ) ) usual ??= find( similar( f ) ) ?? around( pictures, k, ( x ) => isScene( x.f, f ) ? x.f.bytes <= similar( f ) : undefined, own, SHORTER ) ?? typical( pictures.filter( ( x ) => isScene( x.f, f ) ).map( own ), SHORTER );
 		if ( usual === null ) return;
+		usual = Math.max( usual, p.least );
 
 		// How far they are behind. This work is not the reason for what was late already when it was ordered. But if a later picture is in time again,
 		// only the news was late.
@@ -610,9 +700,7 @@ function findExtras( frames, now, before = 0 ) {
 		for ( let [ { from, until }, rest ] of extra ) {
 
 			from = Math.max( from, f.sent );
-			while ( i < frames.length && frames[ i ].t + frames[ i ].dt <= from ) i ++;
-			const waits = [ [ f, until === p.until ? f.readWait : 0 ] ];
-			for ( let k = i; k < frames.length && frames[ k ].t < until; k ++ ) waits.push( [ frames[ k ], Math.min( until, frames[ k ].t + frames[ k ].dt ) - Math.max( from, frames[ k ].t ) ] );
+			const waits = [ [ f, until === p.until ? f.readWait : 0 ], ...during( from, until ).map( ( x ) => [ x, Math.min( until, x.t + x.dt ) - Math.max( from, x.t ) ] ) ];
 			for ( const [ x, wait ] of waits ) { const ms = Math.min( rest, wait ); if ( ms > 0 ) share( x, ms ); rest -= ms; }
 
 		}
@@ -623,12 +711,29 @@ function findExtras( frames, now, before = 0 ) {
 
 /**
  * Finds out which long pauses between draw calls were the browser, which holds the page back until the GPU has caught up, and writes them to
- * `f.stops`. Now and then such a stop falls into a draw call itself, and these are timed: that is the proof. If it never happened, the pauses
- * were JavaScript. If it did, a pause of about the same length was a stop as well, and any other one was JavaScript.
+ * `f.stops`. There are two proofs. Now and then such a stop falls into a draw call itself, and these are timed. But Chrome's queue for commands has a
+ * fixed size, so in a scene that does not change it is full at the same call each time, and that may always be another one. Then the number of
+ * pictures helps that the GPU's side has not finished when the page has ordered the next one. That side has two stages which work at the same time, the
+ * graphics process and the GPU. If the page is the slowest of the three, a picture has passed both after two frames at the latest. So if two older
+ * ones are still open, and not fewer than before, the page is not the slowest: it was held back.
+ *
+ * If there is no proof, the pauses were JavaScript. If there is one, a pause of about the same length was a stop as well, and any other one was
+ * JavaScript.
  */
 function findStops( frames ) {
 
-	const proven = frames.map( ( f ) => f.stopped ).filter( ( ms ) => ms > 0 ).sort( ( a, b ) => a - b );
+	const proven = [];
+	let before = 0; // older pictures that were open after the last frame function
+
+	for ( const f of frames ) {
+
+		if ( f.stopped > 0 ) proven.push( f.stopped );
+		if ( f.pause > 0 && f.older >= STAGES && f.older >= before ) proven.push( f.pause );
+		if ( f.marked ) before = f.older;
+
+	}
+
+	proven.sort( ( a, b ) => a - b );
 
 	const isProven = ( ms ) => {
 
@@ -641,6 +746,10 @@ function findStops( frames ) {
 	for ( const f of frames ) f.stops = f.pause <= ALIKE * f.stopped || isProven( f.pause ) ? f.pauses : 0;
 
 }
+
+// How long the GPU's side was at work for certain, and whether it still had older pictures to finish after the frame function
+
+const busyOf = ( f ) => Math.max( f.busy, f.blocked ), isBehind = ( f ) => f.behind || f.blocked > 0;
 
 /** What was going on in a frame. The parts are never negative and add up to `f.dt`. */
 function split( f ) {
@@ -659,16 +768,16 @@ function split( f ) {
 	parts.idle = take( f.idle );
 	parts.outside = left;
 
-	// A browser can hold the page back between draw calls, directly after the frame function or inside an upload until the GPU has caught up. The
-	// first is proven, see findStops(). The others cannot have been longer than the GPU was at work with something older.
+	// A browser can hold the page back between draw calls, inside an upload, or (Safari, in WebGPU) directly after the frame function, until the GPU
+	// has caught up. The first is proven, see findStops(). The others cannot have been longer than the GPU was at work with something older.
 
 	const move = ( part, ms ) => { const moved = Math.min( parts[ part ], ms ); parts[ part ] -= moved; parts.gpu += moved; return moved; };
-	let most = f.busy - move( 'script', f.stops );
-	if ( f.behind ) for ( const [ part, ms ] of [ [ 'outside', f.held ], [ 'upload', f.uploadWait ] ] ) most -= move( part, Math.min( ms, Math.max( 0, most ) ) );
+	let most = busyOf( f ) - move( 'script', f.stops );
+	if ( isBehind( f ) ) for ( const [ part, ms ] of [ [ 'outside', f.stood ], [ 'upload', f.uploadWait ] ] ) most -= move( part, Math.min( ms, Math.max( 0, most ) ) );
 
-	// In WebGPU, Safari also stands still after the frame function until its graphics process has built the new shaders and copied the new data.
+	// Safari also stands still there until its graphics process has built the new shaders and copied the new data.
 
-	move( 'outside', Math.max( 0, Math.min( f.held, f.building + ( f.sending ?? f.still ) - parts.gpu ) ) );
+	move( 'outside', Math.max( 0, Math.min( f.stood, f.building + ( f.sending ?? f.still ) - parts.gpu ) ) );
 
 	const built = Math.min( parts.gpu, f.building ), stalled = Math.min( parts.idle, f.stalled );
 	parts.gpu -= built;
@@ -680,17 +789,19 @@ function split( f ) {
 
 /**
  * How many milliseconds shorter the frame would be without each cause. This is an upper limit: something else may take over earlier.
- * `usual`: what is usual around this frame, see habits(). Without its cause, a slow frame would be like the others, and not shorter.
+ * `usual`: what is usual around this frame, see habits(). Without its cause, a slow frame would be like the others, and not shorter. It would also
+ * not be shorter than the GPU needs for the pictures around it.
  */
 function savings( f, usual ) {
 
+	const least = usual === undefined ? 0 : Math.max( usual.dt, f.drawing );
 	const parts = split( f ), stalled = Math.min( parts.building, f.stalled ), onGpu = parts.gpu + parts.building - stalled, wait = Math.min( parts.read, f.readWait ), waited = onGpu + wait;
 
 	// How long the GPU's side was at work for certain. While it is, no change to the page makes the frame shorter. If nothing older was on its way,
 	// copying new data and drawing came one after the other. What it did for the cause itself does not count: without the cause, that is gone as well.
 
-	const stops = Math.min( f.stops, f.callback ), busy = f.behind ? Math.max( f.busy, stops ) : Math.max( f.busy - f.copying, f.copying ) + stops;
-	const other = { shader: busy - f.building, pipeline: busy - f.building, upload: f.behind ? busy : Math.max( 0, f.busy - f.copying ) + stops };
+	const behind = isBehind( f ), stops = Math.min( f.stops, f.callback ), busy = behind ? Math.max( busyOf( f ), stops ) : Math.max( f.busy - f.copying, f.copying ) + stops;
+	const other = { shader: busy - f.building, pipeline: busy - f.building, upload: behind ? busy : Math.max( 0, f.busy - f.copying ) + stops };
 
 	// If the page did not have to wait at all, the page is the limit, also if an older picture is still on its way. The graphics side has two
 	// stages that work side by side, the browser's graphics process and the GPU. A picture passes both, so each of them may need as little as
@@ -702,7 +813,7 @@ function savings( f, usual ) {
 	// While the page needs longer than usual, the GPU goes on with the pictures it has in stock. But the next frame starts too late all the same,
 	// and what moves makes a jump.
 
-	if ( usual !== undefined ) for ( const cause of WORK ) saved[ cause ] = Math.max( saved[ cause ], Math.min( parts[ cause ] - usual.parts[ cause ], f.dt - Math.max( usual.dt, cause === 'read' ? onGpu : waited ) ) );
+	if ( usual !== undefined ) for ( const cause of WORK ) saved[ cause ] = Math.max( saved[ cause ], Math.min( parts[ cause ] - usual.parts[ cause ], f.dt - Math.max( least, cause === 'read' ? onGpu : waited ), cause === 'read' ? parts.read - wait + ( usual.stock ?? Infinity ) : Infinity ) );
 
 	// Without the drawing, there would be nothing to wait for but new shaders and the copying of new data. That belongs to these causes.
 
@@ -715,7 +826,7 @@ function savings( f, usual ) {
 	// While the graphics process is held up by such work, the page does not hear either that older pictures are finished. So if the page had to
 	// wait longer than usual, that belongs to this work as a whole.
 
-	const more = usual === undefined ? 0 : Math.min( f.dt - usual.dt, waited - usual.parts.gpu );
+	const more = usual === undefined ? 0 : Math.min( f.dt - least, waited - Math.max( usual.parts.gpu, f.drawing ) );
 	for ( const [ cause, ms ] of [ [ 'upload', sent ], [ 'building', built ] ] ) if ( ms > HELD_UP * more ) saved[ cause ] += Math.max( 0, more - ms );
 
 	// If the page waited for a shader while the browser was still building, that is one cause and not two.
@@ -724,7 +835,7 @@ function savings( f, usual ) {
 
 	if ( parts[ own ] > SMALL * together ) {
 
-		const most = Math.max( spare( own ), usual === undefined ? 0 : f.dt - Math.max( usual.dt, waited - built ) );
+		const most = Math.max( spare( own ), usual === undefined ? 0 : f.dt - Math.max( least, waited - built ) );
 		saved[ own ] = Math.max( saved[ own ], Math.min( together, most ) );
 		saved.building = 0;
 
@@ -736,11 +847,15 @@ function savings( f, usual ) {
 	if ( f.sending === null ) {
 
 		const both = Math.min( drawing, f.gpuCopy + f.copyWait + f.still ), least = Math.max( f.gpuCopy, f.copying, f.still > 0 ? f.callback + f.still : 0 );
-		saved.gpu = f.behind ? Math.min( drawing, f.dt - Math.min( f.dt, least ) ) : drawing - both;
-		saved.upload += f.behind ? Math.min( drawing + parts.upload, f.gpuCopy ) : both;
+		saved.gpu = behind ? Math.min( drawing, f.dt - Math.min( f.dt, least ) ) : drawing - both;
+		saved.upload += behind ? Math.min( drawing + parts.upload, f.gpuCopy ) : both;
 		if ( f.copying > 0 && f.copying >= MOST * drawing ) saved.upload = Math.max( saved.upload, Math.min( drawing + parts.upload, f.dt ) );
 
 	}
+
+	// Older pictures can have to be drawn before a shader is ready. The page would have waited for these all the same, only at another place.
+
+	saved.gpu += Math.min( Math.max( 0, parts[ own ] - saved[ own ] ), f.drawing );
 
 	if ( usual === undefined ) return saved;
 
@@ -754,7 +869,7 @@ function savings( f, usual ) {
 
 }
 
-const limited = ( f ) => { const parts = split( f ); return f.behind && f.dt - f.busy < LIMITED * f.dt && parts.gpu + parts.building + f.readWait >= WAITING * f.dt; };
+const limited = ( f ) => { const parts = split( f ); return isBehind( f ) && f.dt - busyOf( f ) < LIMITED * f.dt && parts.gpu + parts.building + f.readWait >= WAITING * f.dt; };
 
 /**
  * What was usual around each slow frame: the average of up to 15 frames before it that were not slow (at the start: after it).
@@ -764,6 +879,9 @@ const limited = ( f ) => { const parts = split( f ); return f.behind && f.dt - f
  * these are drawn. In Firefox, nothing is waiting any more then, and the next frames are shorter than usual once more. `credit` is the time that
  * the page has been faster than usual since the stall and right after the wait. So much of the wait belongs to the stall. It is over when some
  * frames in a row have been as long as usual again (`calm`).
+ *
+ * `stock`: how much waiting inside questions to the GPU can cost at most. Without them, the page could go on until `STOCK` pictures wait for the
+ * GPU, but then the browser holds it back all the same. Several slow frames in a row share this time.
  */
 function habits( frames, slow ) {
 
@@ -772,7 +890,7 @@ function habits( frames, slow ) {
 	const own = ( f ) => f.dt - f.building - ( f.sending ?? 0 ), isUsual = ( f ) => f.dt <= slow && f.dt - own( f ) <= LIMITED * f.dt;
 	const mean = ( list, value ) => add( list, value ) / list.length, means = ( list, name ) => Object.fromEntries( keys.map( ( cause ) => [ cause, mean( list, ( x ) => x[ name ][ cause ] ) ] ) );
 	const faster = ( from, dt ) => { let ms = 0, most = 0; for ( const f of frames.slice( from, from + FEW ) ) { ms += dt - own( f ); most = Math.max( most, ms ); } return most; }; // the frames from there on, in total
-	let recent = [], stall = null;
+	let recent = [], stall = null, asked = 0; // asked: what questions have cost in this row of slow frames
 
 	frames.forEach( ( f, i ) => {
 
@@ -791,13 +909,15 @@ function habits( frames, slow ) {
 
 		if ( dt > 0 && ( f.dt > slow || longer > dt ) ) {
 
-			const usual = { dt, parts: means( list, 'parts' ), saved: means( list, 'saved' ), stall: null }, saved = savings( f, usual );
+			const usual = { dt, parts: means( list, 'parts' ), saved: means( list, 'saved' ), stall: null, stock: Math.max( 0, STOCK * dt - asked ) }, saved = savings( f, usual );
+			asked += Math.min( saved.read, f.readWait );
 			isStall = longer > dt && DRAWS.includes( largest( saved ) ) === false;
 			if ( f.dt > slow ) found.set( f, { ...usual, stall: stall && { ...stall, credit: Math.min( stall.credit + faster( i + 1, dt ), stall.longer ) } } );
 			if ( isStall ) stall = { longer, saved, credit: 0, calm: 0, frames: 0 };
 
 		}
 
+		if ( f.dt <= slow ) asked = 0;
 		if ( isStall ) return;
 
 		if ( stall !== null ) {
@@ -821,7 +941,7 @@ function explain( frames, all, usual = new Map() ) {
 	const lost = {}, page = Object.fromEntries( WORK.map( ( cause ) => [ cause, 0 ] ) ), total = add( frames, ( f ) => f.dt );
 	const often = all.filter( ( f ) => f.bytes >= MUCH_DATA ).length > 0.25 * all.length; // data in every frame says nothing about the slow ones
 	let behind = 0; // frames in which the GPU was the limit
-	for ( const cause of Object.keys( CAUSES ) ) lost[ cause ] = { ms: 0, frames: 0, builds: 0, data: 0, bytes: 0, blind: 0, draws: 0, orders: 0, held: 0, waited: 0, calls: {} };
+	for ( const cause of Object.keys( CAUSES ) ) lost[ cause ] = { ms: 0, frames: 0, builds: 0, data: 0, bytes: 0, blind: 0, mixed: 0, single: 0, draws: 0, orders: 0, held: 0, waited: 0, calls: {} };
 
 	for ( const f of frames ) {
 
@@ -837,6 +957,8 @@ function explain( frames, all, usual = new Map() ) {
 			x.bytes += ms * f.bytes;
 			if ( f.bytes >= MUCH_DATA ) x.data += ms;
 			if ( f.blind ) x.blind += ms;
+			if ( f.mixed ) x.mixed += ms;
+			if ( f.single ) x.single += ms;
 
 		}
 
@@ -856,11 +978,13 @@ function explain( frames, all, usual = new Map() ) {
 		const percent = ( ms ) => `${ Math.round( 100 * ms / x.ms ) }% of this was in frames that also`, draws = x.draws / x.ms, orders = x.orders / x.ms, mib = x.bytes / x.ms / MIB; // one draw call can draw many objects: that is work for the GPU's side, but not for the page
 		if ( cause === 'script' && x.builds >= 0.5 * x.ms ) return `${ percent( x.builds ) } built shaders. Look at the shader generation first.`;
 		if ( cause === 'gpu' && x.data >= 0.5 * x.ms && often === false ) return `${ percent( x.data ) } sent 4 MiB or more to the GPU. Look at the uploads first.`;
+		if ( cause === 'gpu' && x.single >= 0.5 * x.ms ) return 'These were single pictures, and they did not draw more than the others. If something appeared for the first time then, the graphics driver has built a shader for it. Some drivers do this only at the first draw call, and Macs again when an old shader is first used with blending or for another kind of render target. Draw such things once while the game loads.';
 		if ( cause === 'gpu' && COPY_AT_MOST * mib >= 0.5 * total / frames.length ) return `These frames also sent about ${ count( mib ) } MiB each to the GPU, and that can be the reason. testGpu() measures whether pixels, geometry, draw calls or this data matters.`;
 		if ( cause === 'script' && orders >= MANY_DRAWS ) return `These frames had about ${ count( orders ) } draw calls. Merge objects that share a material or use instancing first. If that is not enough, record a CPU profile. testGpu() measures whether the GPU limits the game as well.`;
 		if ( cause === 'script' && x.data >= 0.5 * x.ms ) return `${ percent( x.data ) } sent 4 MiB or more to the GPU. Look first at how this data is made.`;
 		if ( cause === 'gpu' && draws >= MANY_DRAWS ) return `These frames drew about ${ count( draws ) } objects, and that can be the reason. testGpu() measures whether pixels, geometry or the number of objects matters.`;
 		if ( cause === 'outside' && orders >= MANY_DRAWS && x.held >= 0.5 * x.ms ) return `Most of it came directly after the frame function. These frames had about ${ count( orders ) } draw calls, and the browser has to work them off there. Merge objects that share a material or use instancing first.`;
+		if ( NEW.includes( cause ) && x.mixed >= 0.5 * x.ms ) return `${ CAUSES[ cause ][ 1 ] } New shaders came so often then that it cannot be told how long drawing alone takes. If it is still slow without them, run testGpu().`;
 		if ( cause === 'idle' && x.blind >= 0.5 * x.ms ) return 'The page was idle, but WebGL 1 does not show whether the GPU was busy. testGpu() finds out.';
 		return '';
 
@@ -959,19 +1083,20 @@ function describe( r ) {
 
 }
 
-return { CAUSES, findExtras, findStops, split, savings, habits, summarize, describe };
+return { CAUSES, COARSE, findExtras, findStops, split, savings, habits, summarize, describe };
 
 } )();
 
-const { testGpu, judge } = ( () => {
+const { testGpu, doubt, judge } = ( () => {
 
 /**
  * testGpu() - finds out what keeps the GPU busy, by leaving work out. The game goes on as usual and is drawn normally, then with almost no
- * pixels, then with one triangle per draw call as well. If the GPU is still busy then, and the game also sends much data or uses compute
- * shaders, it goes on without any draw calls. What counts is how fast finished pictures come out each time: the time that disappears is what
- * the game would gain.
+ * pixels, then with one triangle per draw call as well. If the GPU is still busy then, it goes on without any draw calls. What is left is new
+ * data, compute shaders, and what the browser does to put the picture on the page. What counts is how fast finished pictures come out each
+ * time: the time that disappears is what the game would gain.
  *
- * It works in every browser and needs no timer queries. The picture is wrong for three to four seconds. Pictures that the game draws only
+ * It works in every browser and needs no timer queries. The picture is wrong for three to five seconds, and longer if the times jump so much
+ * that more rounds are needed. Pictures that the game draws only
  * once during that time, for example a shadow map that is never updated, stay wrong until the page is loaded again.
  */
 
@@ -982,26 +1107,37 @@ const ENOUGH = 8; // frames per step
 const MIB = 1048576, MUCH_DATA = 4 * MIB; // in one frame
 
 const NOTICEABLE = 0.15; // of a frame. Smaller changes happen by chance.
+const DRAW_MS = 0.05; // More than this no graphics side needs for a draw call with one triangle.
+const LONGEST = 15000; // milliseconds. After that, no new round begins.
+
+// By how many standard errors a gain has to differ from zero after 2, 3, 4, ... rounds, so that only one in a hundred is chance (Student's t for
+// three steps, that is 2, 4, 6, ... degrees of freedom).
+
+const SURE = { 2: 6.96, 3: 3.75, 4: 3.14, 5: 2.9 };
+
+const FREE = 'Look for a frame limit in the code, and for HTML effects over the game such as backdrop-filter, which Firefox draws by itself.';
+const BROWSER = 'So it is not what the game draws. Look for HTML effects over the game: backdrop-filter, filter, blend modes, large shadows. The browser has to draw them again for every picture. A very large canvas, multisampling or generateMipmap() in every frame can also be the reason.';
 
 const middle = ( list ) => list.sort( ( a, b ) => a - b )[ Math.floor( list.length / 2 ) ];
 const average = ( list ) => list.reduce( ( sum, x ) => sum + x, 0 ) / list.length;
-const wait = ( ms ) => new Promise( ( resolve ) => setTimeout( resolve, ms ) );
+const wait = ( ms ) => new Promise( ( resolve ) => nativeOf( 'setTimeout' ).call( globalThis, resolve, ms ) );
 
 /**
  * @param {Object} recorder - What the running recorder knows: `framesSince( time )`, `isOpen( time )`: whether the GPU still has work that is
- * older, `extensions`: prototypes of WebGL extensions with drawing functions, `contextOf( extension )`, and `onStop( end )`: calls `end` if the
- * recorder is stopped during the test.
+ * older, `extensions`: prototypes of WebGL extensions with drawing functions, `contextOf( extension )`, `onStop( end )`: calls `end` if the
+ * recorder is stopped during the test, and `low`: frames that are not longer than this are fast enough.
  * @param {Object} [options]
- * @param {number} [options.rounds=2] - How often the steps are repeated, so that a change in the game does not look like a result.
+ * @param {number} [options.rounds=2] - How often the steps are repeated, so that a change in the game does not look like a result. If the times
+ * jump too much to tell, there are up to twice as many.
  * @param {number} [options.seconds=0.5] - Length of a step.
  */
-async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, { rounds = 2, seconds = 0.5 } = {} ) {
+async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, low }, { rounds = 2, seconds = 0.5 } = {} ) {
 
 	const root = globalThis, patches = createPatches(), { replace } = patches;
 	const cut = new Map(); // context -> what the game has set there: { on, box, native }
 	const feedback = new WeakSet(); // contexts that record vertices. They must get all of them, or the game goes on with wrong data.
 	const natives = [ root.WebGLRenderingContext, root.WebGL2RenderingContext ].map( ( type ) => type && { type, ...Object.fromEntries( [ 'enable', 'disable', 'scissor', 'isEnabled', 'getParameter' ].map( ( name ) => [ name, type.prototype[ name ] ] ) ) } );
-	let step = 'normal', stopped = false, over = false, hasDrawn = false;
+	let step = 'normal', stopped = false, over = false, hasDrawn = false, kept = 0, recorded = 0; // recorded: draw calls per frame that record vertices and had to stay
 
 	// Only one pixel may be drawn. What the game sets meanwhile is kept for later.
 
@@ -1044,6 +1180,7 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, 
 			const gl = contextOf( this );
 			if ( gl === undefined ) return original.apply( this, arguments );
 			limit( gl );
+			if ( feedback.has( gl ) ) kept ++;
 			if ( feedback.has( gl ) || step === 'noPixels' ) return original.apply( this, arguments );
 			if ( step === 'noDraws' && hasDrawn ) return; // one stays: the recorder counts only frames in which something is drawn
 			hasDrawn = true;
@@ -1099,7 +1236,7 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, 
 
 	} );
 
-	const raf = originalOf( root, 'requestAnimationFrame' ), tick = () => { hasDrawn = false; if ( over === false ) raf.call( root, tick ); };
+	const raf = nativeOf( 'requestAnimationFrame' ), tick = () => { hasDrawn = false; if ( over === false ) raf.call( root, tick ); };
 	raf.call( root, tick );
 
 	const undo = () => {
@@ -1137,8 +1274,10 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, 
 		await until( 5000, ( ms ) => ms > 100 && drawn( changed ).length >= 4 && isOpen( changed ) === false ); // the GPU may still work on older frames
 
 		const start = performance.now();
+		kept = 0;
 		await until( 4000, ( ms ) => ms > 1000 * seconds && drawn( start ).length >= ENOUGH );
 		const list = drawn( start );
+		recorded = kept / Math.max( 1, list.length );
 		await until( 4000, () => list.every( ( f ) => f.marked === false || f.end > 0 ) );
 		return list;
 
@@ -1146,11 +1285,11 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, 
 
 	const steps = { normal: [], noPixels: [], oneTriangle: [], noDraws: [] };
 
-	const repeat = async ( names ) => {
+	const begun = performance.now(), isLate = () => performance.now() - begun > LONGEST;
 
-		const begun = performance.now();
+	const repeat = async ( names, times = rounds ) => {
 
-		for ( let i = 0; i < rounds && ( i === 0 || performance.now() - begun < 8000 ); i ++ ) for ( const name of names ) {
+		for ( let i = 0; i < times && ( i === 0 || isLate() === false ); i ++ ) for ( const name of names ) {
 
 			const list = await play( name );
 			if ( stopped ) throw new Error( 'stutterscope: this recorder has been stopped.' );
@@ -1161,17 +1300,8 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, 
 
 	};
 
-	const isLimit = ( list ) => list.filter( ( f ) => f.behind ).length > 0.5 * list.length;
+	const isLimit = ( list ) => list.length > 0 && list.filter( ( f ) => f.behind ).length > 0.5 * list.length;
 	const usually = ( name ) => middle( steps.normal.flat().map( ( f ) => f[ name ] ) );
-
-	try {
-
-		await repeat( [ 'normal', 'noPixels', 'oneTriangle' ] );
-		if ( isLimit( steps.oneTriangle.flat() ) && usually( 'draws' ) > 0 && ( usually( 'bytes' ) >= MUCH_DATA || usually( 'dispatches' ) > 0 ) ) await repeat( [ 'noDraws' ] );
-
-	} finally { end(); }
-
-	findStops( Object.values( steps ).flat( 2 ) );
 
 	// The time from one finished picture to the next. WebGL 1 does not tell when a picture is finished, so there it is the time from one frame
 	// to the next, and nobody knows how long the GPU was busy. A busy page hears of a finished picture up to a frame too late. So all pairs of
@@ -1184,72 +1314,137 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop }, 
 
 	};
 
-	const last = steps.oneTriangle.flat(), known = last.every( ( f ) => f.blind ) === false;
-
 	// While the GPU is the limit, this is also the time it needs for a picture. If not, it worked at some time between the first draw call and the
 	// moment the page saw that the picture was finished. The page only knows for certain that it waited for the GPU. The truth is somewhere in
 	// between, and the middle keeps the largest possible mistake small.
 
 	const busy = ( f ) => { const least = Math.min( f.dt, ( f.exact ? f.lag : 0 ) + f.readWait ); return ( least + Math.max( least, Math.min( f.dt, f.end - f.drewAt ) ) ) / 2; };
-	const played = Object.values( steps ).filter( ( lists ) => lists.length > 0 );
-	const gpuMs = known ? played.map( ( lists ) => average( lists.map( ( list ) => isLimit( list ) ? pace( list ) : average( list.map( busy ) ) ) ) ) : null;
-	const withoutGpuMs = known ? average( last.map( ( f ) => { const { gpu = 0, building = 0 } = savings( f ); return f.dt - gpu - building; } ) ) : null;
-	const usual = Object.fromEntries( [ 'draws', 'sealed', 'dispatches', 'vertices', 'bytes' ].map( ( name ) => [ name, usually( name ) ] ) );
-	const [ frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null ] = played.map( ( lists ) => average( lists.map( pace ) ) );
-	const limited = known && ( isLimit( last ) || oneTriangleMs - withoutGpuMs > NOTICEABLE * oneTriangleMs );
-	return judge( { frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, gpuMs, withoutGpuMs, limited, ...usual } );
+	const gpuTime = ( list ) => isLimit( list ) ? pace( list ) : average( list.map( busy ) );
+
+	// If the page and the GPU both had nothing to do, the screen or the game itself sets the pace. Then a frame takes as long without the GPU's work.
+
+	const without = ( f ) => { const { gpu, building, idle } = savings( f ); return f.behind === false && idle > NOTICEABLE * f.dt ? f.dt : f.dt - gpu - building; };
+	const stillMatters = ( lists ) => { const list = lists.flat(), ms = average( lists.map( pace ) ); return isLimit( list ) || ms - average( list.map( without ) ) > NOTICEABLE * ms; };
+	const isKnown = () => steps.oneTriangle.flat().every( ( f ) => f.blind ) === false;
+
+	// The part of the frames in which nothing was busy
+
+	const free = ( list ) => average( list.map( ( f ) => f.idle ) ) / average( list.map( ( f ) => f.dt ) );
+
+	const conclude = () => {
+
+		findStops( Object.values( steps ).flat( 2 ) );
+		const known = isKnown(), normal = steps.normal.flat(), last = steps.oneTriangle.flat(), played = Object.values( steps ).filter( ( lists ) => lists.length > 0 );
+		const paces = played.map( ( lists ) => lists.map( pace ) ), gpu = known ? played.map( ( lists ) => lists.map( gpuTime ) ) : null, [ frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null ] = paces.map( average );
+
+		return judge( {
+			frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, low, recorded, gpuMs: known ? gpu.map( average ) : null, withoutGpuMs: known ? average( last.map( without ) ) : null,
+			limited: known && stillMatters( steps.oneTriangle ), limitedWithoutDraws: known && isLimit( steps.noDraws.flat() ),
+			gpuShare: known ? 1 - average( normal.map( without ) ) / average( normal.map( ( f ) => f.dt ) ) : 1, idleShare: free( normal ), idleAfter: free( last ),
+			doubtMs: Math.max( doubt( paces.slice( 0, 3 ) ), known ? doubt( gpu.slice( 0, 3 ) ) : 0 ),
+			...Object.fromEntries( [ 'draws', 'sealed', 'dispatches', 'vertices', 'bytes' ].map( ( name ) => [ name, usually( name ) ] ) )
+		} );
+
+	};
+
+	const names = [ 'normal', 'noPixels', 'oneTriangle' ];
+	let result;
+
+	try {
+
+		await repeat( names );
+		findStops( Object.values( steps ).flat( 2 ) );
+		if ( isKnown() && stillMatters( steps.oneTriangle ) && usually( 'draws' ) > 0 ) { await repeat( [ 'noDraws' ] ); names.push( 'noDraws' ); }
+		result = conclude();
+		while ( result.unclear && steps.normal.length < 2 * rounds && isLate() === false ) { await repeat( names, 1 ); result = conclude(); }
+
+	} finally { end(); }
+
+	return result;
+
+}
+
+/**
+ * The gain that may be chance, from the times of each step in each round. What all steps of a round have in common is a change in the game. The rest
+ * is noise, and shows how far the difference between two steps can be off.
+ */
+function doubt( steps ) {
+
+	const rounds = Math.min( ...steps.map( ( list ) => list.length ) );
+	if ( rounds < 2 ) return 0; // nobody knows
+	const rows = Array.from( { length: rounds }, ( _, i ) => steps.map( ( list ) => list[ i ] ) ), columns = steps.map( ( list ) => average( list.slice( 0, rounds ) ) ), all = average( columns );
+	const noise = rows.flatMap( ( row ) => { const mean = average( row ); return row.map( ( x, s ) => ( x - columns[ s ] - mean + all ) ** 2 ); } ).reduce( ( sum, x ) => sum + x, 0 ) / ( ( rounds - 1 ) * ( steps.length - 1 ) );
+	return SURE[ Math.min( 5, rounds ) ] * Math.sqrt( 2 * noise / rounds );
 
 }
 
 /**
  * What the times mean. The shares tell how much shorter a frame gets without the pixels, without the geometry, without `commands`: everything
- * else the GPU has to do for the draw calls, and without `other`: new data and compute shaders. That is null if it was not measured, because
- * there is little of it. `main` is null if the GPU is not what limits the game. `gpuMs`: how long the GPU was busy in each of the steps,
- * `withoutGpuMs`: what the page or the screen need anyway. Both are null if nobody knows. `limited`: the GPU was still the limit with one triangle.
+ * else the GPU has to do for the draw calls, and without `other`: new data, compute shaders, and what the browser does with the picture. That is
+ * null if it was not measured, because the GPU was not the limit any more. `main` is null if the GPU is not what limits the game, or if the game
+ * is fast enough.
+ *
+ * `gpuMs`: how long the GPU was busy in each of the steps, `withoutGpuMs`: what the page or the screen need anyway. Both are null if nobody
+ * knows. `limited`: the GPU was still the limit with one triangle, `limitedWithoutDraws`: and without any draw call. `gpuShare`: how much shorter
+ * the usual frames would be without all of the GPU's work, `idleShare`: for which part of them nothing was busy, `idleAfter`: the same with one
+ * triangle. `doubtMs`: a smaller gain may be chance, see doubt(). Then `unclear` is true, and `main` is null.
  */
-function judge( { frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, gpuMs, withoutGpuMs, limited, draws, vertices, bytes, sealed = 0, dispatches = 0 } ) {
+function judge( { frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, gpuMs, withoutGpuMs, limited, limitedWithoutDraws = true, gpuShare = 1, idleShare = 0, idleAfter = 0, doubtMs = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0 } ) {
 
-	const count = ( n ) => Math.round( n ).toLocaleString( 'en-US' ), ms = ( n ) => n < 10 ? n.toFixed( 1 ) : n.toFixed( 0 ), share = ( part ) => frameMs > 0 ? part / frameMs : 0;
+	const count = ( n ) => Math.round( n ).toLocaleString( 'en-US' ), ms = ( n ) => n < 10 ? n.toFixed( 1 ) : n.toFixed( 0 ), percent = ( part ) => `${ Math.round( 100 * part ) }%`, share = ( part ) => frameMs > 0 ? part / frameMs : 0;
 
 	// The gain without pixels is measured. For the others it has to be calculated, because the page or the screen may take over in between: a
 	// frame takes as long as the slower one, and nothing can gain more than the time the GPU works on it.
 
 	const pixels = Math.max( 0, frameMs - withoutPixelsMs ), measured = Math.max( 0, Math.min( frameMs, withoutPixelsMs ) - oneTriangleMs );
 	const gain = ( ms ) => Math.max( 0, Math.min( ms, frameMs - Math.max( withoutGpuMs, gpuMs[ 0 ] - ms ) ) );
-	const geometry = gpuMs === null ? measured : Math.max( measured, gain( gpuMs[ 1 ] - gpuMs[ 2 ] ) );
+	const most = withoutDrawsMs === null ? Infinity : Math.max( 0, frameMs - withoutDrawsMs ); // everything that belongs to the draw calls
+	const geometry = gpuMs === null ? measured : Math.max( measured, Math.min( most, gain( gpuMs[ 1 ] - gpuMs[ 2 ] ) ) );
 
 	// If the GPU was not the limit in the last step, its time there is only an upper bound. But then the rest cannot gain the most: with
 	// frame = geometry + rest and rest < page, geometry gains frame - page, and the rest gains frame - max( page, geometry ).
 
-	const other = withoutDrawsMs === null || gpuMs === null ? null : gain( gpuMs[ 3 ] ), drawing = gpuMs === null ? 0 : gain( gpuMs[ 2 ] - ( other === null ? 0 : gpuMs[ 3 ] ) );
-	const rest = limited ? drawing : Math.min( drawing, Math.max( pixels, geometry ) );
+	// The same goes for the step without any draw call: if the GPU was not the limit there, then the draw calls gain at least as much as the others.
+
+	const known = withoutDrawsMs !== null && gpuMs !== null, drawing = gpuMs === null ? 0 : Math.min( most, gain( gpuMs[ 2 ] - ( known ? gpuMs[ 3 ] : 0 ) ) );
+	const left = limited ? drawing : Math.min( drawing, Math.max( pixels, geometry ) );
 
 	// The vertices of render bundles and indirect draws cannot be left out. And without any draw call the test has not seen what was drawn.
 
-	const unsure = share( rest ) >= NOTICEABLE && ( sealed > 0.1 * draws || draws === 0 );
+	const unsure = share( left ) >= NOTICEABLE && ( sealed > 0.1 * draws || draws === 0 );
+
+	// A few draw calls with one triangle each take no time. So if that step was not played, what is left is something else.
+
+	const few = known === false && unsure === false && left > DRAW_MS * draws, rest = few ? DRAW_MS * draws : left;
+	const other = few ? left - rest : known === false ? null : limitedWithoutDraws ? gain( gpuMs[ 3 ] ) : Math.min( gain( gpuMs[ 3 ] ), Math.max( geometry, drawing ) );
 	const shares = { pixels: share( pixels ), geometry: unsure ? null : share( geometry ), commands: unsure ? null : share( rest ), other: other === null ? null : share( other ) };
-	const main = share( Math.max( pixels, geometry, rest, other ) ) < NOTICEABLE ? null
+
+	const largest = Math.max( pixels, geometry, rest, other ), hasGain = frameMs > low && share( largest ) >= NOTICEABLE, unclear = hasGain && largest < doubtMs;
+	const main = hasGain === false || unclear ? null
 		: unsure && other <= Math.max( pixels, rest ) ? ( pixels >= rest ? 'pixels' : 'geometry or commands' )
 			: Object.keys( shares ).reduce( ( a, b ) => shares[ b ] > shares[ a ] ? b : a );
 
-	const work = [ dispatches > 0 && `${ count( dispatches ) } calls of compute shaders`, bytes >= MIB && `${ ( bytes / MIB ).toFixed( 1 ) } MiB of new data` ].filter( Boolean ), others = [ `${ count( draws ) } draw calls`, ...other === null ? work : [] ];
+	const work = [ recorded > 0.5 && `${ count( recorded ) } draw calls that record vertices (transform feedback)`, dispatches > 0 && `${ count( dispatches ) } calls of compute shaders`, bytes >= MIB && `${ ( bytes / MIB ).toFixed( 1 ) } MiB of new data` ].filter( Boolean ), others = [ `${ count( draws ) } draw calls`, ...other === null ? work : [] ];
 	const advice = {
 		pixels: 'The pixels cost the most: lower the render scale, switch off multisampling, or make full-screen effects, shadows and transparent layers cheaper.',
 		geometry: `The geometry costs the most, ${ count( vertices ) } vertices per frame: use simpler models (levels of detail) and do not draw what nobody sees.`,
 		commands: `Fewer pixels or simpler models would hardly help. What is left: ${ others.join( ' and ' ) } per frame. ${ dispatches > 0 && other === null ? 'Make the compute shaders cheaper, merge' : 'Merge' } objects that share a material, or use instancing.`,
-		other: `Even without any draw call, a picture takes ${ ms( withoutDrawsMs ?? 0 ) } ms. What is left: ${ work.join( ' and ' ) } per frame. ${ [ dispatches > 0 && 'Make the compute shaders cheaper.', bytes >= MUCH_DATA && 'Upload less: smaller textures, only what has changed, and not in every frame.' ].filter( Boolean ).join( ' ' ) }`,
+		other: `${ few ? `Even with one triangle per draw call, the GPU works for ${ ms( gpuMs[ 2 ] ) } ms on a picture, and ${ count( draws ) } draw calls cannot take that long.` : `Even without ${ recorded > 0.5 ? 'the other draw calls' : 'any draw call' }, a picture takes ${ ms( withoutDrawsMs ?? 0 ) } ms.` } ${ work.length === 0 ? BROWSER : `What is left: ${ work.join( ' and ' ) } per frame.` } ${ [ dispatches > 0 && 'Make the compute shaders cheaper.', bytes >= MUCH_DATA && 'Upload less: smaller textures, only what has changed, and not in every frame.' ].filter( Boolean ).join( ' ' ) }`.trim(),
 		'geometry or commands': `Fewer pixels would hardly help. The test cannot tell geometry and draw calls apart in this game, because of render bundles, indirect draws or calls it has not seen: ${ [ `${ count( vertices ) } vertices`, ...others ].join( ' and ' ) } per frame.`
 	};
 
-	const nothing = gpuMs === null ? `Neither pixels nor geometry matter. WebGL 1 does not tell whether it is the ${ others.join( ' and ' ) } per frame, or something other than the GPU.` : 'So the GPU is not what limits this game right now.';
+	const nothing = frameMs <= low ? `This game runs at ${ count( 1000 / frameMs ) } pictures per second, so the GPU is fast enough.`
+		: unclear ? 'The times change so much from one round to the next that this test cannot tell. Either the game does very different things at the moment, or something else keeps the graphics chip busy: HTML effects over the game (backdrop-filter, filter, blend modes, large shadows), another page or another program. Try it again in a quiet scene, and without them.'
+			: gpuMs === null ? `Neither pixels nor geometry matter. WebGL 1 does not tell whether it is the ${ others.join( ' and ' ) } per frame, or something other than the GPU.`
+				: `${ gpuShare < NOTICEABLE ? 'So the GPU is not what limits this game right now.' : 'None of these alone makes a noticeable difference.' }${ idleShare >= NOTICEABLE ? ` For ${ percent( idleShare ) } of the time neither the page nor the GPU had anything to do. ${ FREE }` : '' }`;
 	const text = `GPU test: a picture takes ${ ms( frameMs ) } ms, ${ ms( withoutPixelsMs ) } ms without pixels, and ${ ms( oneTriangleMs ) } ms with only one triangle per draw call. ${ main === null ? nothing : advice[ main ] }`
-		+ ( main !== null && gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms.` : '' );
+		+ ( main !== null && gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do. ${ FREE }` : '.' }` : '' );
 
-	return { frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, main, shares, text };
+	return { frameMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, main, unclear, shares, text };
 
 }
 
-return { testGpu, judge };
+return { testGpu, doubt, judge };
 
 } )();
 
@@ -1292,10 +1487,11 @@ const COMPLETION_STATUS_KHR = 0x91B1;
 const KEEP = 36000, LEAD = 100; // frames. 10 minutes at 60 per second, see recorded()
 const BEAT = 4, LATE = 12, AT_ONCE = 1; // milliseconds, see rest()
 const NEXT_BEAT = 4; // a kind of message, see beat() and look()
-const AWAY = 1000; // milliseconds, see isAway()
+const AWAY = 900; // milliseconds, see isAway()
+const SILENT = 1000; // milliseconds. If there was no beat for so long, there will be none any more.
 const TRIP = 1, SEND = 0.2, COPY = 0.7; // milliseconds a question, an upload and each MiB of data take while the GPU has nothing to do
 const OPEN = 50; // see working()
-const PAUSE = 4, CROWD = 250, WATCH = 120; // milliseconds between two draw calls, draw calls that wait for the GPU, and frames, see drew()
+const PAUSE = 4, CROWD = 250, WATCH = 120, REST = 15, TRIES = 60; // milliseconds between two draw calls, draw calls that wait for the GPU, and frames, see drew()
 const MIB = 1048576, MAP_READ = 1; // GPUBufferUsage.MAP_READ
 
 // New data is copied up to three times: by the page into shared memory, which can be timed, by the browser's graphics process, and by the GPU.
@@ -1323,14 +1519,15 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	if ( active !== null ) return active;
 
 	const root = globalThis, page = root.document; // a worker has no document
-	const raf = root.requestAnimationFrame, later = root.setTimeout, submit = originalOf( root.GPUQueue?.prototype, 'submit' ), now = () => performance.now();
+	const raf = nativeOf( 'requestAnimationFrame' ), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' ), submit = originalOf( root.GPUQueue?.prototype, 'submit' ), now = () => performance.now();
 
 	if ( typeof raf !== 'function' ) throw new Error( 'stutterscope: there is no requestAnimationFrame here. Start it in the page, or in the worker that draws.' );
 
 	const patches = createPatches(), { replace } = patches;
 	const linked = new WeakSet(), unused = new WeakSet(); // shaders the browser may still be working on; programs that were not used yet
-	const texts = new Map(), parts = new WeakMap(), programs = new Map(); // to find shaders that are built twice
+	const parts = new WeakMap(), programs = new Map(); // to find shaders that are built twice: a shader or program -> numbers of its texts; these -> how often
 	const touched = new Set(), waiting = []; // contexts and queues that got work since the last mark; marks the GPU has not reached, the oldest first
+	let newest = null; // the last one of `touched`
 	const canvases = new WeakSet(); // canvases that show 3D pictures
 	const met = new WeakSet(), lost = new WeakSet(); // WebGPU devices, and the queues of those that are gone
 	const channel = new MessageChannel();
@@ -1343,12 +1540,12 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	let frames = [], earlier = null, built = 0, repeated = 0, gpuTest = null, testing = null, endTest = null;
 	let running = true, broken = null, stopped = 0, last = 0, lastTime = - 1, hidden = false;
 	let inCallback = false, callbackStart = 0, lastBeat = 0, elsewhere = 0; // elsewhere: measured outside the frame function since the last beat
-	let round = 0, due = 0, beats = 0; // see askNow(): its number, how many looks are due at once, and in a sleepy Firefox how many beats are left before the answer can be trusted
-	let awake = 0, held = false, sure = false; // when the page last came back from a longer piece of work; whether the browser may be holding it back since then; whether everything is known that the GPU had finished by then
-	let known = 0, planned = 0; // until when it is clear whether the GPU was at work; when the next beat should come
+	let round = 0, askedFor = null, due = 0, beats = 0; // see askNow(): its number, the last frame that began with one, how many looks are due at once, and in a sleepy Firefox how many beats are left before the answer can be trusted
+	let awake = 0, held = false, sure = false; // when the page last came back from a longer piece of work; whether that was the frame function; whether everything is known that the GPU had finished by then
+	let known = 0, planned = 0, chain = 0; // until when it is clear whether the GPU was at work; when the next beat should come, and which row of beats is the last one
 	const open = []; // times before that for which it is not clear yet, see working()
 	const plans = [], asking = []; // when the last beats should have come; pieces of work for which the answer is on its way, see askNow()
-	let calls = 0, lastDraw = 0, insideThen = 0, shortest = Infinity, crowd = 0, watched = 0; // see drew()
+	let calls = 0, lastDraw = 0, insideThen = 0, shortest = Infinity, crowd = 0, watched = 0, tries = 0; // see drew()
 	let copyStart = 0, copyFrom = 0, copyUntil = 0; // see copyAgain(): when the graphics process began to copy, until when this is counted already, when it will be ready
 
 	// For questions: who has nothing to do since the last one: nobody (0), the graphics process, or the GPU as well. A point in time, how many
@@ -1360,26 +1557,28 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	// What is known about a frame. Times are milliseconds.
 	//
-	//   The page      callback: length of the frame function. inside: the part of it that was measured in browser functions.
-	//   Waiting       waited: the page had nothing to do, the GPU had. idle: both had nothing to do. readWait, uploadWait, pauses, held: time in
+	//   The page      callback: length of the frame function. inside: the part of it that was measured in browser functions. held: how long nothing
+	//                 else could run directly after it.
+	//   Waiting       waited: the page had nothing to do, the GPU had. idle: both had nothing to do. readWait, uploadWait, pauses, stood: time in
 	//                 which the browser may have kept the page waiting for the GPU inside questions, inside uploads, between draw calls and
-	//                 directly after the frame function. pause: the longest of the pauses. stopped: the longest time inside a single draw call or
-	//                 upload. stops: see findStops().
-	//   The GPU       busy: how long it was at work for certain, see working(). behind: it still had older work after the frame function. marked:
-	//                 the browser will tell when it has finished this frame, which was ordered at `sent`. end: when it had. lag: how long that
-	//                 took. exact: the page was idle then, so the time is right. finished: how many frames were finished meanwhile, mostly
-	//                 older ones. blind: nobody can tell (WebGL 1).
+	//                 directly after the frame function. Only Safari does the last one, in WebGPU. In the others it is work of the page or the
+	//                 browser, see held. pause: the longest of the pauses. stopped: the longest time inside a single draw call or upload.
+	//                 stops: see findStops().
+	//   The GPU       busy: how long it was at work for certain, see working(). behind: it still had older work after the frame function. older: how
+	//                 many older frames, only in Chrome. marked: the browser will tell when it has finished this frame, which was ordered at `sent`.
+	//                 end: when it had. lag: how long that took. exact: the page was idle then, so the time is right. finished: how many frames
+	//                 were finished meanwhile, mostly older ones. blind: nobody can tell (WebGL 1).
 	//   New data      bytes. copy, gpuCopy: how long the graphics process and the GPU copy it. copying: how long the former did during this
 	//                 frame, see copyAgain(). copyWait: how long the page waited meanwhile. still: how long the browser held it back meanwhile,
 	//                 only in Safari, see split().
 	//   New shaders   builds: how many. fresh: the browser may be building some for this frame. creating: or for an older one.
 	//   Drawing       drew: something was drawn, the first at `drewAt`. draws: objects. orders: draw calls of the page, one can draw many objects.
 	//                 sealed: objects whose vertices only the GPU knows, or that cannot be changed. strays: drawn outside the frame function.
-	//   This tool     hidden: not to be counted. test: from testGpu(). old: from before the last reset(). building, sending, stalled: see
-	//                 findExtras().
+	//   This tool     hidden: not to be counted. test: from testGpu(). old: from before the last reset(). building, sending, stalled, blocked,
+	//                 drawing, mixed, single: see findExtras().
 
-	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, pause: 0, stopped: 0, stops: 0, held: 0, waited: 0, idle: 0, behind: false,
-		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false } );
+	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, pause: 0, stopped: 0, stops: 0, held: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
+		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false } );
 
 	// Pipelines that are being built while the page goes on. Firefox and Safari build them one after the other with drawing, so one is enough to
 	// stop the picture. Chrome builds them beside everything else, until all threads are busy with them: measured on a computer with 12 threads, 4 at
@@ -1477,6 +1676,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		const ms = add( 'read', start, name ), wait = asked >= who ? 0 : Math.max( 0, ms - TRIP - COPY * ( bytes || 0 ) / MIB );
 		if ( ms >= 0.1 ) asked = Math.max( asked, who ); // otherwise the browser may have answered it itself
+		if ( ms >= TRIP && ms > longest ) { longest = ms; slowest = questions; }
 		if ( wait === 0 ) return;
 		frame.readWait += wait;
 		frame.copyWait += isCopying( start, start + wait );
@@ -1487,13 +1687,42 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
+	// When the answer comes, the GPU has often finished everything, and nobody can tell any more that it was at work until then. So it is asked right
+	// before. Browsers tell the state of a fence only once per task and repeat it until the next one, but the first answer is always new. So a second
+	// fence is kept for this moment. That is only done while there are questions that take long, and before the longest one of a frame.
+
+	let questions = 0, longest = 0, slowest = 0, expected = 0, doubts = 0; // number of the last question in this frame, the longest one: its time and its number, the same number in the frames before, and for how many more frames this counts
+
+	const askBefore = () => {
+
+		for ( const entry of waiting ) {
+
+			const { target, second, start } = entry;
+			if ( second === null || isGone( entry ) ) continue;
+			entry.second = null;
+			const isOpen = target.getSyncParameter( second, target.SYNC_STATUS ) !== target.SIGNALED;
+			target.deleteSync( second );
+			if ( isOpen ) { working( start, now() ); return; }
+
+		}
+
+	};
+
 	const question = ( owner, name, who, size ) => replace( owner, name, ( original ) => function () {
 
+		if ( inner === false && ++ questions === expected ) safely( askBefore );
 		return measure( original, this, arguments, ( start ) => answered( start, name, who, size?.( arguments ) ) );
 
 	} );
 
-	const work = ( target, atMost = Infinity ) => { touched.add( target ); asked = 0; pending += atMost; };
+	const work = ( target, atMost = Infinity ) => { // for every draw call, so it has to be quick
+
+		if ( target !== newest ) { touched.add( target ); newest = target; }
+		asked = 0;
+		if ( pending !== Infinity ) pending += atMost;
+
+	};
+
 	const from = ( t ) => { since = t; pending = 0; callsThen = calls; };
 
 	// The graphics process copies new data before it goes on with the next command, the GPU does it between its other work.
@@ -1551,7 +1780,8 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	// Chrome stops the page inside any WebGL call when too many commands are waiting: with a slow GPU, 2000 ordinary draw calls are enough.
 	// Timing every call would cost too much. But the stop shows as one long pause between draw calls, much longer than the others. JavaScript
 	// between draw calls looks the same. findStops() tells the two apart: a real stop is sometimes inside a draw call. So after a long pause, all
-	// draw calls are timed for some frames.
+	// draw calls are timed for some frames (`watched` > 0). When that has found one, there is a rest (`watched` < 0). There is a longer one if nothing was
+	// found in many frames (`tries`): then it is JavaScript, or the browser always stops at another kind of call.
 
 	const drew = ( target, draws, vertices ) => {
 
@@ -1567,7 +1797,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		if ( lastDraw > 0 ) {
 
-			if ( gap > PAUSE && gap > 4 * shortest && crowd + frame.draws >= CROWD ) { frame.pauses += gap; frame.pause = Math.max( frame.pause, gap ); watched = WATCH; }
+			if ( gap > PAUSE && gap > 4 * shortest && crowd + frame.draws >= CROWD ) { frame.pauses += gap; frame.pause = Math.max( frame.pause, gap ); if ( watched >= 0 ) watched = WATCH; }
 			shortest = Math.min( shortest, gap );
 
 		}
@@ -1580,10 +1810,21 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const draw = ( original, self, args ) => {
 
-		if ( watched === 0 || crowd + frame.draws < CROWD ) return original.apply( self, args );
+		if ( crowd + frame.draws < CROWD ) return original.apply( self, args );
 		const start = now(), result = original.apply( self, args ), ms = now() - start;
-		if ( ms > PAUSE ) frame.stopped = Math.max( frame.stopped, ms );
+		if ( ms > PAUSE ) { frame.stopped = Math.max( frame.stopped, ms ); watched = - REST; tries = 0; }
 		return result;
+
+	};
+
+	// The texts of shaders can be long, so only a number of 53 bits is kept of each. That two different ones get the same number is about as likely
+	// as one in a billion for 5000 texts.
+
+	const numberOf = ( text ) => {
+
+		let a = 0x9E3779B9, b = 0x5F356495;
+		for ( let i = 0; i < text.length; i ++ ) { const c = text.charCodeAt( i ); a = Math.imul( a ^ c, 0x85EBCA77 ); b = Math.imul( b ^ c, 0xC2B2AE3D ); a ^= a >>> 15; b ^= b >>> 13; }
+		return ( b & 0x1FFFFF ) * 0x100000000 + ( a >>> 0 );
 
 	};
 
@@ -1597,7 +1838,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		for ( const [ name, [ vertices, copies ] ] of Object.entries( GL_DRAWS ) ) replace( owner, name, ( original ) => function () {
 
 			drew( contextOf( this ), 1, arguments[ vertices ] * ( copies === undefined ? 1 : arguments[ copies ] ) );
-			return draw( original, this, arguments );
+			return watched > 0 ? draw( original, this, arguments ) : original.apply( this, arguments );
 
 		} );
 
@@ -1606,7 +1847,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 			let vertices = 0;
 			for ( let i = 0; i < arguments[ number ]; i ++ ) vertices += arguments[ list ]?.[ arguments[ from ] + i ] * ( copies < 0 ? 1 : arguments[ copies ]?.[ arguments[ copiesFrom ] + i ] );
 			drew( contextOf( this ), arguments[ number ] || 0, vertices );
-			return draw( original, this, arguments );
+			return watched > 0 ? draw( original, this, arguments ) : original.apply( this, arguments );
 
 		} );
 
@@ -1616,7 +1857,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	// the context again gives the same ones.
 
 	const contextOfExtension = new WeakMap(), extensions = new Set(), known3d = new WeakSet(); // extensions: the prototypes. known3d: contexts whose extensions are known
-	const contextOf = ( x ) => x.isContextLost === undefined ? contextOfExtension.get( x ) : x;
+	const contextOf = ( x ) => x?.isContextLost === undefined ? contextOfExtension.get( x ) : x;
 
 	const watchExtension = ( gl, extension ) => {
 
@@ -1637,10 +1878,14 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
+	// A canvas always gives the same context. If the recorder was started late, this one may be old. No browser asks the graphics process for these.
+
+	const isUnused = ( gl ) => gl.isContextLost() === false && [ gl.CURRENT_PROGRAM, gl.ARRAY_BUFFER_BINDING, gl.TEXTURE_BINDING_2D ].every( ( name ) => originalOf( Object.getPrototypeOf( gl ), 'getParameter' ).call( gl, name ) === null );
+
 	for ( const type of [ root.HTMLCanvasElement, root.OffscreenCanvas ] ) replace( type?.prototype, 'getContext', ( original ) => function () {
 
 		const result = original.apply( this, arguments );
-		if ( result?.getExtension !== undefined ) known3d.add( result ); // a new one: getExtension() below will see everything
+		if ( result?.getExtension !== undefined && known3d.has( result ) === false && isUnused( result ) ) known3d.add( result ); // a new one: getExtension() below will see everything
 		return result;
 
 	} );
@@ -1682,9 +1927,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		replace( G, 'shaderSource', ( original ) => function ( shader, text ) {
 
-			if ( texts.size > 5000 ) { texts.clear(); programs.clear(); } // a page that never stops inventing shaders must not fill the memory
-			if ( texts.has( text ) === false ) texts.set( text, texts.size );
-			if ( shader ) parts.set( shader, [ texts.get( text ) ] );
+			if ( shader ) parts.set( shader, [ numberOf( String( text ) ) ] );
 			return original.apply( this, arguments );
 
 		} );
@@ -1708,6 +1951,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 			if ( program ) {
 
+				if ( programs.size > 5000 ) programs.clear(); // a page that never stops inventing shaders must not fill the memory
 				const key = ( parts.get( program ) || [] ).join(), before = programs.get( key ) || 0;
 				if ( key !== '' && before > 0 ) repeated ++;
 				programs.set( key, before + 1 );
@@ -1741,7 +1985,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	const copyPicture = ( owner, name ) => replace( owner, name, ( original ) => function ( source ) {
 
 		if ( canvases.has( source ) === false ) return original.apply( this, arguments );
-		if ( name === 'drawImage' ) withPicture.add( this );
+		if ( name === 'drawImage' && this ) withPicture.add( this );
 		return measure( original, this, arguments, ( start ) => answered( start, name, GPU ) );
 
 	} );
@@ -1774,6 +2018,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const meet = ( target ) => {
 
+		if ( ! target?.lost ) return; // called on something else, the browser complains
 		device = target;
 		if ( met.has( target ) ) return;
 		met.add( target );
@@ -1783,7 +2028,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	replace( Device, 'createCommandEncoder', ( original ) => function () { meet( this ); return original.apply( this, arguments ); } );
 
-	const creates = ( target ) => { meet( target ); builds( target.queue ); };
+	const creates = ( target ) => { meet( target ); builds( target?.queue ); };
 	for ( const name of [ 'createRenderPipeline', 'createComputePipeline' ] ) {
 
 		timed( Device, name, 'pipeline', creates );
@@ -1793,12 +2038,13 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		replace( Device, name + 'Async', ( original ) => function () {
 
 			meet( this );
-			work( this.queue );
+			work( this?.queue );
 			built ++;
 			if ( ++ openPipelines >= atOnce ) frame.fresh = true;
-			const pipeline = original.apply( this, arguments ), done = () => { openPipelines --; };
-			pipeline.then( done, done );
-			return pipeline;
+
+			// The page gets the promise that comes after this one. Otherwise the browser would not report an error that the page does not handle.
+
+			return original.apply( this, arguments ).finally( () => { openPipelines --; } );
 
 		} );
 
@@ -1828,7 +2074,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	} );
 
 	replace( Queue, 'submit', ( original ) => function () { drew( this, 0, 0 ); return passOn( original, this, arguments ); } );
-	replace( gpu( 'GPUCanvasContext' ), 'getCurrentTexture', ( original ) => function () { canvases.add( this.canvas ); return passOn( original, this, arguments ); } );
+	replace( gpu( 'GPUCanvasContext' ), 'getCurrentTexture', ( original ) => function () { if ( this?.canvas ) canvases.add( this.canvas ); return passOn( original, this, arguments ); } );
 
 	for ( const name of [ 'draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect' ] ) {
 
@@ -1838,7 +2084,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		replace( Bundle, name, ( original ) => function () {
 
 			const [ draws, sum ] = bundled.get( this ) || [ 0, 0 ];
-			bundled.set( this, [ draws + 1, sum + ( vertices( arguments ) || 0 ) ] );
+			if ( this ) bundled.set( this, [ draws + 1, sum + ( vertices( arguments ) || 0 ) ] );
 			return original.apply( this, arguments );
 
 		} );
@@ -1848,6 +2094,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	replace( Bundle, 'finish', ( original ) => function () { const bundle = original.apply( this, arguments ); bundled.set( bundle, bundled.get( this ) ); return bundle; } );
 	replace( Pass, 'executeBundles', ( original ) => function ( list ) {
 
+		if ( ! list?.[ Symbol.iterator ] ) return original.apply( this, arguments ); // the browser complains
 		const all = [ ...list ]; // may be something that can be read only once
 		frame.orders ++;
 		for ( const bundle of all ) { const [ draws, vertices ] = bundled.get( bundle ) || [ 0, 0 ]; frame.draws += draws; frame.sealed += draws; frame.vertices += vertices; }
@@ -1886,7 +2133,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		for ( const target of touched ) {
 
 			if ( meetTarget( target ) === false ) continue;
-			const entry = { frame, target, start: now(), end: 0, sync: null };
+			const entry = { frame, target, start: now(), end: 0, sync: null, second: null };
 
 			if ( target.onSubmittedWorkDone !== undefined ) {
 
@@ -1900,7 +2147,13 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 				// Safari builds missing shaders inside fenceSync().
 
-				passOn( () => { entry.sync = target.fenceSync( target.SYNC_GPU_COMMANDS_COMPLETE, 0 ); target.flush(); }, null, [] );
+				passOn( () => {
+
+					entry.sync = target.fenceSync( target.SYNC_GPU_COMMANDS_COMPLETE, 0 );
+					if ( doubts > 0 && kind !== 'firefox' ) entry.second = target.fenceSync( target.SYNC_GPU_COMMANDS_COMPLETE, 0 ); // see askBefore()
+					target.flush();
+
+				}, null, [] );
 				if ( entry.sync === null ) continue; // the context is lost
 
 			}
@@ -1913,10 +2166,13 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		if ( touched.size > 0 && callsThen !== calls ) from( now() );
 		touched.clear();
+		newest = null;
 
 	};
 
 	const reached = ( { target, sync, end } ) => sync === null ? end > 0 : target.getSyncParameter( sync, target.SYNC_STATUS ) === target.SIGNALED;
+
+	const forget = ( { target, sync, second } ) => { if ( sync !== null ) target.deleteSync( sync ); if ( second !== null ) target.deleteSync( second ); };
 
 	const markOutside = () => { if ( touched.size > 0 ) mark(); }; // with the next look. Otherwise it would seem that the page and the GPU had nothing to do.
 
@@ -1939,7 +2195,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 			}
 
 			waiting.splice( i --, 1 );
-			if ( entry.sync !== null ) entry.target.deleteSync( entry.sync );
+			forget( entry );
 			if ( entry.frame.lag === null ) frame.finished ++;
 			entry.frame.end = entry.end || now();
 			entry.frame.lag = Math.max( entry.frame.lag, entry.frame.end - entry.start );
@@ -1963,7 +2219,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( before ) frame.copyWait += isCopying( t - free, t );
 		frame.idle += free * ( 1 - busy );
 		if ( held ) frame.held += gap - free;
-		if ( held && kind === 'safari' ) frame.still += isCopying( lastBeat, t - free );
+		if ( held && kind === 'safari' && device !== null ) { frame.stood += gap - free; frame.still += isCopying( lastBeat, t - free ); }
 		held = false;
 		lastBeat = t;
 		elsewhere = 0;
@@ -1987,7 +2243,9 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		if ( waiting.length === 0 ) return;
 		working( waiting[ 0 ].start, until );
-		if ( waiting[ 0 ].frame.t < f.t ) f.behind = true;
+		if ( waiting[ 0 ].frame.t >= f.t ) return;
+		f.behind = true;
+		if ( kind === 'chrome' ) f.older = new Set( waiting.filter( ( entry ) => entry.frame.t < f.t ).map( ( entry ) => entry.frame ) ).size; // Safari tells it up to five frames late while the page is busy
 
 	};
 
@@ -2000,9 +2258,12 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const askNow = ( t ) => {
 
+		const last = asking[ asking.length - 1 ], again = last?.itsRound === round; // a page can have many frame functions, one after the other
 		lastBeat = awake = t;
 		elsewhere = 0;
-		due = 5;
+		if ( again && t - last.end < AT_ONCE ) return;
+		if ( again ) round ++;
+		due = again ? 3 : 5;
 		sure = false;
 		asking.push( { itsRound: round, frame, end: t, left: 2 } );
 		post( 1, round );
@@ -2013,8 +2274,9 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 	// Safari holds a timer back for up to 30 ms if it was started by a timer, in low power mode and in an embedded page that nobody has clicked
 	// yet. A timer that was started by a message is punctual. So each beat sends a message, and that starts the next one.
 
-	const beat = () => safely( () => {
+	const beat = ( itsChain ) => safely( () => {
 
+		if ( itsChain !== chain ) return;
 		const t = now(), end = awake, late = rest( t );
 		if ( waiting.length > 0 && plans.length > ( sleepy ? 1 : 0 ) ) working( waiting[ 0 ].start, plans[ 0 ] );
 		if ( beats > 0 && -- beats === 0 ) { decide( frame, end ); sure = true; }
@@ -2022,7 +2284,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		markOutside();
 		plans.push( planned );
 		if ( plans.length > ( sleepy ? 2 : 1 ) ) plans.shift();
-		post( NEXT_BEAT );
+		post( NEXT_BEAT, chain );
 
 	} );
 
@@ -2032,7 +2294,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( rest( t ) ) { ask(); askNow( t ); }
 		markOutside();
 		planned = t + BEAT;
-		later.call( root, beat, BEAT );
+		later.call( root, beat, BEAT, chain );
 
 	};
 
@@ -2053,22 +2315,42 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	} );
 
-	channel.port1.onmessage = ( { data: [ kind, itsRound ] } ) => { if ( kind === NEXT_BEAT ) safely( goOn ); else look( kind, itsRound ); };
+	channel.port1.onmessage = ( { data: [ kind, number ] } ) => { if ( kind !== NEXT_BEAT ) look( kind, number ); else if ( number === chain ) safely( goOn ); };
 
 	// Frames
 
 	// A frame lasts from the first callback of one browser frame to that of the next. The time the browser passes to the callback is not
 	// used for this: after a stall it lies in the past, and an 80 ms stall would look like 50 ms.
 
-	// In a worker, nothing tells that the player looks at another page. But then there are no frames for a long time, and nobody is busy.
+	// Browsers stop the pictures of a page that nobody sees, or show one per second. That is no stutter. If the whole page is hidden, it is told so,
+	// see hide(). If it is embedded in another page that was scrolled on, an observer notices, but not in Firefox when the two belong to different
+	// sites. And a worker is told nothing. But then there is no picture for a long time, and nobody is busy, also not with new shaders.
 
-	const isAway = ( f, ms ) => page === undefined && ms > AWAY && f.idle > 0.9 * ms && [ f, ...frames.slice( - 2 ) ].some( ( x ) => x.fresh || x.creating ) === false; // new shaders can stop the pictures as well
+	const embedded = page !== undefined && root.parent !== undefined && root.parent !== root;
+	let unseen = false, away = false; // away: the last frame was one of those
+
+	const isAway = ( f, ms ) => {
+
+		if ( ms <= slow || unseen ) return ms > slow;
+		return ( embedded || page === undefined ) && ms > ( away ? slow : AWAY ) && f.idle > 0.9 * ms && [ f, ...frames.slice( - 2 ) ].some( ( x ) => x.fresh || x.creating ) === false;
+
+	};
+
+	const observer = embedded && page.documentElement && root.IntersectionObserver ? new root.IntersectionObserver( ( list ) => {
+
+		const { isIntersecting, boundingClientRect: r } = list[ list.length - 1 ];
+		unseen = isIntersecting === false && r.bottom > 0 && r.top < root.innerHeight && r.right > 0 && r.left < root.innerWidth; // not if the game's page itself was scrolled
+
+	} ) : null;
+
+	observer?.observe( page.documentElement );
 
 	const change = ( t ) => {
 
 		copied( t );
 		frame.dt = t - last;
-		if ( last > 0 && frame.hidden === false && isAway( frame, frame.dt ) === false ) frames.push( frame );
+		away = isAway( frame, frame.dt );
+		if ( last > 0 && frame.hidden === false && away === false ) frames.push( frame );
 		last = t;
 		frame = begin( t );
 
@@ -2083,11 +2365,14 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		change( t );
 		if ( frames.length > 1.2 * KEEP ) frames = frames.slice( - KEEP );
 		lastTime = time;
-		if ( watched > 0 ) watched --;
+		if ( watched > 0 && ++ tries >= TRIES ) { watched = - WATCH; tries = TRIES / 2; } else watched -= Math.sign( watched );
+		if ( longest > 0 ) { expected = slowest; doubts = WATCH; } else if ( doubts > 0 && -- doubts === 0 ) expected = 0;
+		questions = longest = 0;
+		if ( t - planned > SILENT ) { chain ++; plans.length = 0; goOn(); } // some pages clear all timers there are, also this one
 
 	};
 
-	const isNext = ( time ) => time !== lastTime && isHolding() === false; // what paceFrames() holds back is still the same frame
+	const isNext = ( time ) => time !== lastTime && isHolding( time ) === false; // what paceFrames() holds back is still the same frame
 
 	const run = ( callback, time ) => {
 
@@ -2100,7 +2385,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 			callbackStart = now();
 			lastDraw = 0;
 			crowd = waiting.length === 0 ? - Infinity : waiting.reduce( ( sum, entry ) => sum + entry.frame.draws, 0 ); // the browser stops the page only while the GPU is behind
-			ask();
+			if ( askedFor !== frame ) { askedFor = frame; ask(); } // nothing else can come between the frame functions of one frame
 
 		} );
 
@@ -2121,7 +2406,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 			quiet = t - seen > 0.05 || touched.size > 0 ? 0 : quiet + 1;
 			seen = t;
 			mark();
-			if ( quiet < 32 ) { queueMicrotask( check ); return; }
+			if ( quiet < 32 ) { soon.call( root, check ); return; }
 			frame.callback += t - Math.max( callbackStart, frame.t );
 			inCallback = false;
 			held = true;
@@ -2129,14 +2414,14 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		} );
 
-		queueMicrotask( check );
+		soon.call( root, check );
 
 	};
 
 	replace( root, 'requestAnimationFrame', ( original ) => function ( callback ) {
 
-		if ( typeof callback !== 'function' ) return original.apply( root, arguments ); // the browser complains
-		return original.call( root, ( time ) => run( callback, time ) );
+		if ( typeof callback !== 'function' ) return original.apply( this, arguments ); // the browser complains
+		return original.call( this, ( time ) => run( callback, time ) );
 
 	} );
 
@@ -2150,7 +2435,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	// The page stands still until the player has answered. That is no stutter either.
 
-	for ( const name of [ 'alert', 'confirm', 'prompt', 'print' ] ) replace( root, name, ( original ) => function () { try { return original.apply( root, arguments ); } finally { frame.hidden = true; } } );
+	for ( const name of [ 'alert', 'confirm', 'prompt', 'print' ] ) replace( root, name, ( original ) => function () { try { return original.apply( this, arguments ); } finally { frame.hidden = true; } } );
 
 	// Browsers stop hidden pages. That is no stutter.
 
@@ -2177,7 +2462,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 			gpuName = [ device.adapterInfo.vendor, device.adapterInfo.architecture, device.adapterInfo.description ].filter( Boolean ).join( ' ' );
 
-		} else if ( context !== null && context.isContextLost() === false ) {
+		} else if ( context?.isContextLost?.() === false ) { // it may be something else after a wrong call of the game
 
 			inner = true;
 			gpuName = String( context.getParameter( context.RENDERER ) );
@@ -2190,17 +2475,25 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
-	// Browsers that protect against tracking have a clock with long steps. This is measured once: from the next change to the one after it.
+	// Browsers that protect against tracking have a clock with long steps. This is measured once: from one change to the next.
 
 	const clockStep = () => {
 
 		const change = () => { const t = now(); let after = t; for ( let i = 0; i < 1e7 && after === t; i ++ ) after = now(); return after; };
-		if ( stepMs === null ) { const t = change(); stepMs = change() - t; }
+
+		if ( stepMs === null ) {
+
+			stepMs = Infinity;
+			for ( let i = 0, t = change(); i < 3 && stepMs > COARSE; i ++ ) { const next = change(); stepMs = Math.min( stepMs, next - t ); t = next; } // another program can take the processor for a moment, and that looks like a long step
+
+		}
+
 		return stepMs;
 
 	};
 
 	const clock = () => running ? now() : stopped;
+	const lastMarked = ( list, to ) => { for ( let i = to - 1; i >= 0; i -- ) if ( list[ i ].marked ) return list[ i ]; };
 
 	/** `seconds`: only the last part of the recording. `wanted`: its frames, `all`: some before them as well. */
 	const recorded = ( seconds = Infinity ) => {
@@ -2215,7 +2508,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		// A freeze that is not over yet
 
 		if ( last > 0 && t - last > slow && frame.hidden === false && frame.test === false && isAway( frame, t - last ) === false ) list.push( { ...frame, dt: t - last, callback: frame.callback + ( inCallback ? t - Math.max( callbackStart, frame.t ) : 0 ) } );
-		const older = frames.findLast( ( f, i ) => i < from && f.marked ) ?? earlier; // the last picture before them
+		const older = lastMarked( frames, from ) ?? earlier; // the last picture before them
 		findExtras( list, t, older === null ? 0 : older.end || t );
 		findStops( list );
 		return { wanted: list.filter( isWanted ), all: list };
@@ -2224,7 +2517,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const summary = ( { wanted, all } ) => summarize( wanted, slow, low, clockStep(), all );
 	const report = ( seconds ) => ( { ...summary( recorded( seconds ) ), shadersBuilt: built, shadersBuiltTwice: repeated, gpuTest, error: broken,
-		gpu: findGpu(), canvas: context !== null ? [ context.drawingBufferWidth, context.drawingBufferHeight ] : null } );
+		gpu: findGpu(), canvas: context?.drawingBufferWidth === undefined ? null : [ context.drawingBufferWidth, context.drawingBufferHeight ] } );
 
 	// Some frames are kept: the reason for a long frame can be in one that came before it. The frame that is under way is cut in two.
 
@@ -2234,7 +2527,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( inCallback ) frame.callback += t - Math.max( callbackStart, frame.t ); else rest( t );
 		change( t );
 		lastDraw = insideThen = 0;
-		earlier = frames.slice( 0, - LEAD ).findLast( ( f ) => f.marked ) ?? earlier;
+		earlier = lastMarked( frames, frames.length - LEAD ) ?? earlier;
 		frames = frames.slice( - LEAD );
 		for ( const f of frames ) f.old = true;
 		built = repeated = 0;
@@ -2251,7 +2544,7 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 
 		try {
 
-			return gpuTest = await testGpu( { framesSince: ( time ) => frames.filter( ( f ) => f.t >= time ), isOpen: ( time ) => waiting.some( ( entry ) => entry.frame.t < time ), extensions, contextOf, onStop: ( end ) => { endTest = end; } }, options );
+			return gpuTest = await testGpu( { framesSince: ( time ) => frames.filter( ( f ) => f.t >= time ), isOpen: ( time ) => waiting.some( ( entry ) => entry.frame.t < time ), extensions, contextOf, onStop: ( end ) => { endTest = end; }, low }, options );
 
 		} finally {
 
@@ -2271,7 +2564,8 @@ function diagnose( { slow = 50, low = 20 } = {} ) {
 		patches.restore();
 		channel.port1.close();
 		if ( page ) page.removeEventListener( 'visibilitychange', hide );
-		for ( const entry of waiting.splice( 0 ) ) if ( entry.sync !== null && isGone( entry ) === false ) entry.target.deleteSync( entry.sync );
+		observer?.disconnect();
+		for ( const entry of waiting.splice( 0 ) ) if ( isGone( entry ) === false ) forget( entry );
 
 	};
 

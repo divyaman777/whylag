@@ -680,6 +680,98 @@ test( 'a page that is stopped between draw calls waits for the GPU', async () =>
 
 } );
 
+// The question waits until the older picture is drawn. When the answer comes, nothing older is open any more. But the GPU was at work all the time, so
+// the JavaScript before the question costs nothing.
+
+for ( const like of [ 'chrome', 'safari' ] ) for ( const cheap of [ 0, 5 ] ) test( `a question at the end of the frame does not hide that the GPU was at work before it (${ like }${ cheap > 0 ? ', after some that do not wait' : '' })`, async () => {
+
+	start( { like, refresh: 6, ahead: 2, lead: 40, eager: true } );
+
+	browser.play( ( i, gl ) => {
+
+		for ( let k = 0; k < cheap; k ++ ) gl.isEnabled( 0x0C11 );
+		browser.cost.pixels = 40;
+		triangle( gl );
+		browser.busy( 25 );
+		browser.cost.pixels = 0.01;
+		for ( let k = 0; k < 40; k ++ ) triangle( gl ); // so nobody knows how much work the GPU has got since the last picture
+		gl.getParameter( 0x0C11 );
+
+	} );
+
+	await browser.run( 1000 );
+	await record( 4000 );
+	near( scope.report().fps, 25, 0.5, 'frames per second' );
+	assert.equal( scope.report().main, 'gpu', scope.text() );
+	near( shareOf( 'gpu' ), 15 / 40, 0.05, 'the GPU' );
+	near( shareOf( 'script' ), 0, 0.1, 'JavaScript' );
+	near( shareOf( 'read' ), 0, 0.1, 'the question' );
+
+} );
+
+test( 'fences are thrown away, and there is a second one per frame only while questions wait', async () => {
+
+	start( { refresh: 6, ahead: 2, lead: 40 } );
+	browser.cost.pixels = 40;
+	let asks = true, frames = 0;
+	browser.play( ( i, gl ) => { frames ++; triangle( gl ); if ( asks ) gl.getParameter( 0x0C11 ); } );
+	const count = async ( ms ) => { const before = [ frames, browser.fences.made ]; await browser.run( ms ); return ( browser.fences.made - before[ 1 ] ) / ( frames - before[ 0 ] ); };
+	await browser.run( 1000 );
+	near( await count( 4000 ), 2, 0.05, 'fences per frame' );
+	assert.ok( browser.fences.open <= 6, `${ browser.fences.open } are left` );
+	asks = false;
+	await browser.run( 6000 );
+	near( await count( 4000 ), 1, 0.05, 'fences per frame' );
+	assert.equal( browser.context.getError(), 0 );
+	scope.stop();
+	assert.equal( browser.fences.open, 0 );
+
+} );
+
+// The queue has a fixed size. So in a scene that does not change, it is full at the same call each time, and here that is never a draw call.
+
+test( 'a page that is always stopped in another call than a draw call waits for the GPU as well', async () => {
+
+	start( { refresh: 6, ahead: 4, commands: 1400, left: 2 } );
+	browser.cost.pixels = 60 / 400;
+	browser.play( ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { gl.uniform1f(); triangle( gl ); } } );
+	await browser.run( 1000 );
+	await record( 4000 );
+	assert.equal( scope.report().main, 'gpu' );
+	assert.ok( shareOf( 'gpu' ) > 0.9 );
+
+} );
+
+test( 'draw calls are timed only now and then, which costs ten times as much as counting them', async () => {
+
+	const games = {
+		'the browser always stops the page at a uniform': [ 'gpu', { refresh: 6, ahead: 4, commands: 1400, left: 2 }, 60 / 400, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { gl.uniform1f(); triangle( gl ); } } ],
+		'at a draw call': [ 'gpu', { refresh: 6, ahead: 4, commands: 700, left: 2 }, 60 / 400, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) triangle( gl ); } ],
+		'the game works between two draw calls': [ 'script', { refresh: 6 }, 0.001, ( i, gl ) => { for ( let k = 0; k < 400; k ++ ) { if ( k === 300 ) browser.busy( 50 ); triangle( gl ); } } ]
+	};
+
+	for ( const [ name, [ main, options, pixels, work ] ] of Object.entries( games ) ) {
+
+		start( options );
+		browser.cost.pixels = pixels;
+		browser.play( work );
+		await browser.run( 5000 );
+		const { now } = performance, before = scope.report().frames;
+		let clock = 0;
+		performance.now = () => { clock ++; return now.call( performance ); };
+		await browser.run( 15000 );
+		performance.now = now;
+		const r = scope.report(), frames = r.frames - before;
+		assert.equal( r.main, main, name );
+		assert.ok( ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ].share > 0.8, name );
+		assert.ok( frames > 200 && clock / frames < 300, `${ name }: the clock was asked ${ ( clock / frames ).toFixed( 0 ) } times per frame, for 400 draw calls` );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
 test( 'sees the draw calls of an extension that the game got before the recorder was started', async () => {
 
 	browser = fakeBrowser();
@@ -691,6 +783,37 @@ test( 'sees the draw calls of an extension that the game got before the recorder
 	await record( 1000 );
 	assert.equal( scope.report().objects, 40 );
 	assert.equal( scope.report().vertices, 12000 );
+
+} );
+
+// The usual way to get at the context of an engine is to ask its canvas once more.
+
+test( 'sees them also if somebody asks for the context again after the start', async () => {
+
+	browser = fakeBrowser();
+	const canvas = new HTMLCanvasElement(), gl = canvas.getContext( 'webgl2' ), extension = gl.getExtension( 'WEBGL_multi_draw' ), counts = new Int32Array( 40 ).fill( 300 );
+	gl.useProgram( gl.createProgram() );
+	browser.play( () => { gl.clear( 0 ); extension.multiDrawElementsWEBGL( 4, counts, 0, 0, counts, 0, 40 ); } );
+	await browser.run( 500 );
+	scope = diagnose();
+	assert.equal( canvas.getContext( 'webgl2' ), gl );
+	await browser.run( 500 );
+	assert.equal( scope.report().objects, 40 );
+
+} );
+
+test( 'a new context is left as it is: no extension is switched on that the game does not ask for', async () => {
+
+	start();
+	const native = browser.native.WebGL2RenderingContext.prototype, asked = [];
+	const canvas = new HTMLCanvasElement(), gl = canvas.getContext( 'webgl2' );
+	scope.stop();
+	native.getExtension = ( name ) => { asked.push( name ); return null; };
+	scope = diagnose();
+	assert.equal( canvas.getContext( 'webgl2' ), gl );
+	browser.play( () => triangle( gl ) );
+	await browser.run( 500 );
+	assert.deepEqual( asked, [] );
 
 } );
 
@@ -731,6 +854,27 @@ test( 'says that a clock with long steps is too rough, instead of guessing', asy
 
 } );
 
+test( 'a pause of the processor while the clock is measured is not a rough clock', async () => {
+
+	let wrong = 0;
+
+	for ( let at = 5; at < 200; at += 5 ) for ( const clock of [ 0, 1 ] ) {
+
+		start( { refresh: 1000 / 60, clock } );
+		browser.play( ( i, gl ) => { triangle( gl ); browser.busy( 45 ); } );
+		await browser.run( 1000 );
+		let time = browser.time, looks = 0;
+		Object.defineProperty( browser, 'time', { get: () => time, set: ( t ) => { time = t; if ( ++ looks === at ) time += 8; }, configurable: true } );
+		if ( scope.report().main !== 'script' ) wrong ++;
+		scope.stop();
+		browser.close();
+
+	}
+
+	assert.equal( wrong, 0 );
+
+} );
+
 // Safari holds back timers that were started by timers, by up to 30 ms: in low power mode, and in an embedded page until somebody clicks.
 
 test( 'a browser that holds timers back is not a busy page', async () => {
@@ -745,6 +889,34 @@ test( 'a browser that holds timers back is not a busy page', async () => {
 		assert.equal( scope.report().main, cause );
 		assert.ok( shareOf( cause ) > 0.85 );
 		near( total( scope.frames(), 'outside' ), 0, 50, 'busy outside' );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
+// WebKit draws fewer pictures itself if the GPU is too slow for WebGPU, see `steps` in fake-browser.mjs. The page and the GPU have to wait then, but a
+// faster GPU would show more. The rates are those that WebKit's own test expects: Tools/TestWebKitAPI/Tests/WebCore/WebGPUFramePacer.cpp
+
+test( 'a browser that draws only at every second or third refresh, because the GPU is too slow', async () => {
+
+	for ( const [ hertz, pixels, rate, cause ] of [ [ 60, 1000 / 60, 60, null ], [ 60, 17.8, 30, 'gpu' ], [ 60, 25, 30, 'gpu' ], [ 60, 45, 20, 'gpu' ], [ 60, 83, 12, 'gpu' ], [ 120, 45, 20, 'gpu' ] ] ) {
+
+		start( { like: 'safari', refresh: 1000 / hertz, ahead: 9, steps: true } );
+		browser.play( () => browser.device.queue.submit( [ {} ] ) );
+
+		for ( const [ ms, fps, main ] of [ [ pixels, rate, cause ], [ 2, hertz, null ] ] ) { // when the GPU has less to do, the browser goes back
+
+			browser.cost.pixels = ms;
+			await browser.run( 2000 );
+			await record( 3000 );
+			const r = scope.report();
+			near( r.fps, fps, 0.5, `frames per second with ${ ms } ms on the GPU` );
+			assert.equal( r.main, main );
+
+		}
+
 		scope.stop();
 		browser.close();
 
@@ -770,6 +942,50 @@ test( 'a worker whose page is hidden does not stutter', async () => {
 	// A freeze of the game itself is a stutter.
 
 	browser.play( ( i ) => { if ( i === 3 ) browser.busy( 1500 ); } );
+	await browser.run( 4000 );
+	assert.equal( scope.report().main, 'script' );
+
+} );
+
+// A game that is embedded in another page, for example of a portal, and the visitor scrolls on. Chrome stops the pictures then and lets timers run once
+// per second, Firefox shows one picture per second. In Firefox, the observer does not notice it if the two pages belong to different sites.
+
+test( 'an embedded game that nobody sees does not stutter', async () => {
+
+	for ( const [ like, refresh, tells, nested ] of [ [ 'chrome', 4000, true, 1000 ], [ 'firefox', 1000, false, 0 ], [ 'firefox', 1000, true, 0 ] ] ) {
+
+		start( { like, embedded: true, refresh: 1000 / 60, nested } );
+		browser.play( ( i, gl ) => triangle( gl ) );
+		await browser.run( 2000 );
+		if ( tells ) browser.scroll( false );
+		browser.refresh = refresh;
+		await browser.run( 4000 );
+		assert.equal( scope.report().main, null, `${ like }: ${ scope.text() }` ); // also while it lasts
+		browser.refresh = 1000 / 60;
+		await browser.run( 700 );
+		if ( tells ) browser.scroll( true );
+		await browser.run( 1500 );
+		assert.equal( scope.report().main, null, `${ like }: ${ scope.text() }` );
+		assert.ok( scope.report().longestFrameMs < 20 );
+
+		// A freeze is a stutter, also there.
+
+		browser.play( ( i ) => { if ( i === 3 ) browser.busy( 1500 ); } );
+		await browser.run( 4000 );
+		assert.equal( scope.report().main, 'script', like );
+		scope.stop();
+		assert.equal( browser.observers.size, 0 );
+		browser.close();
+
+	}
+
+} );
+
+test( 'an embedded game that was scrolled itself is still seen', async () => {
+
+	start( { embedded: true, refresh: 1000 / 60 } );
+	browser.play( ( i, gl ) => { triangle( gl ); if ( i % 40 === 20 ) browser.busy( 300 ); } );
+	browser.scroll( false, - 900 ); // the root element is above the window, the canvas below it is not
 	await browser.run( 4000 );
 	assert.equal( scope.report().main, 'script' );
 

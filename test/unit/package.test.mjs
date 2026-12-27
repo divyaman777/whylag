@@ -136,7 +136,7 @@ test( 'every default in the types is the one in the source', () => {
 	const defaults = ( file, start ) => { // `name = value` between the brackets of a function
 
 		const code = read( `src/${ file }.js` ), from = code.indexOf( start );
-		return Object.fromEntries( [ ...code.slice( from, code.indexOf( ') {\n', from ) ).matchAll( /(\w+) = ([\d.]+|true|false)\b/g ) ].map( ( [ , option, value ] ) => [ option, value ] ) );
+		return Object.fromEntries( [ ...code.slice( from, code.indexOf( ') {', from ) ).matchAll( /(\w+) = ([\d.]+|true|false)\b/g ) ].map( ( [ , option, value ] ) => [ option, value ] ) );
 
 	};
 

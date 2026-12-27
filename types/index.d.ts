@@ -51,9 +51,9 @@ export interface Report {
 	 * `building` while shaders are built, even if no frame is long.
 	 */
 	late: boolean;
-	/** Length of the recording. Time in a hidden tab does not count. */
+	/** Length of all these frames together. Time in a hidden tab does not count. */
 	seconds: number;
-	/** Number of frames. */
+	/** Number of frames. A few can be left out, see `frames()` of the recorder. */
 	frames: number;
 	/** Frames that drew something. */
 	drawnFrames: number;
@@ -194,7 +194,10 @@ export interface Scope {
 	report: ( seconds?: number ) => Report;
 	/** The answer in plain words, several lines. `seconds`: only the last part of the recording. */
 	text: ( seconds?: number ) => string;
-	/** Every recorded frame, the oldest first. `seconds`: only the last part of the recording. */
+	/**
+	 * The recorded frames, the oldest first. `seconds`: only the last part of the recording. The frames of `testGpu()` are left out, and a few
+	 * others in which the recorder has timed every single WebGL or WebGPU call, because that takes time itself.
+	 */
 	frames: ( seconds?: number ) => Frame[];
 	/**
 	 * Finds out what makes the pictures slow, by leaving work out: the game is drawn normally, without the HTML effects of the page, with

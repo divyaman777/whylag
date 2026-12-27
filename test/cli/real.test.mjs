@@ -75,7 +75,7 @@ async function runOnce( name, args, { during, flags = [], headless = true, env =
 
 	const folder = fs.mkdtempSync( path.join( windows ? os.tmpdir() : '/tmp', 'st-' ) ); // short, because Chrome puts a socket there, and their names have a limit
 	const all = [ tool, ...args, '--browser', name, ...( headless ? [ '--headless' ] : [] ), ...[ ...( name === 'firefox' ? [] : chromeFlags ), ...flags ].map( ( x ) => `--browser-flag=${ x }` ) ];
-	const child = spawn( process.execPath, all, { env: { ...process.env, TMPDIR: folder, TMP: folder, TEMP: folder, ...env }, stdio: [ 'ignore', 'pipe', 'pipe' ] } );
+	const begun = Date.now(), child = spawn( process.execPath, all, { env: { ...process.env, TMPDIR: folder, TMP: folder, TEMP: folder, ...env }, stdio: [ 'ignore', 'pipe', 'pipe' ] } );
 	const result = { out: '', err: '', profile: null };
 	commands.add( child );
 	folders.add( folder );
@@ -102,6 +102,7 @@ async function runOnce( name, args, { during, flags = [], headless = true, env =
 	const work = during?.( { child, says, pid: result.pid } );
 	work?.catch( () => {} ); // if it fails, that is told below
 	result.code = await end;
+	result.seconds = ( Date.now() - begun ) / 1000;
 	await work;
 
 	const left = () => [ ...fs.readdirSync( folder ), ...[ result.profile ].filter( ( x ) => x && fs.existsSync( x ) ), ...ps().filter( ( x ) => x.includes( result.profile ?? folder ) ) ];
@@ -157,6 +158,8 @@ for ( const name of names ) {
 			assert.equal( x.code, 0, x.err );
 			assert.match( x.out, /do not stand for real players/ );
 			assert.match( x.out, /^Graphics: ./m );
+			assert.equal( /the processor did the work of the graphics chip/.test( x.out ), /^Graphics: .*(SwiftShader|llvmpipe|Basic Render)/mi.test( x.out ) );
+			assert.doesNotMatch( x.out, /hardware acceleration/, 'nobody has to check a driver because this command opens no window' );
 			assert.match( x.out, /frames per second over/ );
 
 		} );
@@ -179,6 +182,14 @@ for ( const name of names ) {
 
 		} );
 
+		await t.test( 'without a window, the page is as large as on a screen', async () => {
+
+			const x = await record( '/large' ), [ { canvas: [ width, height ] } ] = x.pages;
+			plays( x, /large$/ );
+			assert.ok( width >= 1800 && height >= 800, `${ width } x ${ height }` );
+
+		} );
+
 	} );
 
 	if ( name !== 'chrome' && name !== 'firefox' ) continue; // the relatives of Chrome are driven in the same way
@@ -195,6 +206,33 @@ for ( const name of names ) {
 		await t.test( 'two games in one page', async () => { const x = await record( '/two' ); plays( x, /\/game\?/ ); assert.deepEqual( x.pages.map( ( p ) => p.address.split( '?' )[ 1 ] ).sort(), [ 'first', 'second' ] ); } );
 		await t.test( 'the game uses our names itself', async () => plays( await record( '/own' ), /\/own$/ ) );
 		await t.test( 'an error page that shows the game all the same', async () => plays( await record( '/game-with-404' ), /404$/ ) );
+		await t.test( 'an error page that shows the game later', async () => plays( await record( '/late-404' ), /404$/ ) );
+		await t.test( 'a page that checks the browser first', async () => plays( await record( '/check' ), /check$/ ) );
+		await t.test( 'the keyboard is in the game', async () => plays( await record( '/keyboard' ), /keyboard\?true$/ ) );
+		await t.test( 'an old library changes how values become text', async () => plays( await record( '/old-library' ), /old-library$/ ) );
+		await t.test( 'a file from the page does not stay', async () => {
+
+			const home = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope-test-' ) ), file = `stutterscope-test-${ Math.random() }.zip`, isLinux = process.platform === 'linux'; // the others do not ask HOME where the downloads are
+			folders.add( home );
+			plays( await record( `/saves?${ file }`, { seconds: 2, env: isLinux && name !== 'firefox' ? { HOME: home } : {} } ), /saves/ );
+			const found = [ ...fs.readdirSync( home, { recursive: true } ), ...[ os.homedir(), path.join( os.homedir(), 'Downloads' ) ].flatMap( ( x ) => { try { return fs.readdirSync( x ); } catch { return []; } } ) ].filter( ( x ) => x.includes( file ) );
+			fs.rmSync( home, { recursive: true } );
+			assert.deepEqual( found, [] );
+
+		} );
+		await t.test( 'a proxy that knows nothing of this computer', async () => {
+
+			const proxy = 'http://127.0.0.1:9';
+			plays( await record( '/game', { env: { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxy, HTTPS_PROXY: proxy, NO_PROXY: '' } } ), /game$/ );
+
+		} );
+		await t.test( 'a name and a password in the address', async () => {
+
+			const x = await run( name, [ `http://ann:secret@${ server.at }/private`, '--seconds', '1', '--json' ] );
+			plays( x, /private$/ );
+			assert.doesNotMatch( x.out + x.err, /secret/ );
+
+		} );
 		await t.test( 'a file', async () => {
 
 			const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope test ' ) ), file = path.join( folder, 'my game.html' ); // with spaces
@@ -213,11 +251,43 @@ for ( const name of names ) {
 			assert.doesNotMatch( x.out, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/ );
 
 		} );
+		await t.test( 'a page cannot put sentences into the answer', async () => {
+
+			const text = await run( name, [ `${ server.at }/forged`, '--seconds', '1' ] ), json = await record( '/forged' );
+			assert.equal( text.code, 0, text.err );
+			assert.match( text.out, /The page's own JavaScript[^]*These functions took the most time/ );
+			assert.match( text.out + text.err, /evil/ );
+			for ( const line of ( text.out + text.err ).split( '\n' ) ) assert.doesNotMatch( line.replace( /"[^"]*"/g, '' ), /evil|Update|All is well/, 'only in quotes' );
+
+			const look = ( x, key ) => { if ( typeof x === 'string' ) assert.ok( x.includes( 'evil' ) === false || [ 'gpu', 'name' ].includes( key ), `${ key }: ${ x }` ); else for ( const [ name, y ] of Object.entries( x ?? {} ) ) { assert.doesNotMatch( name, /evil/ ); look( y, name ); } };
+			look( json.pages );
+
+		} );
+		await t.test( 'a page has broken the recorder', async () => fails( await record( '/broken-recorder' ), /Something in this page has changed the recorder.* So there is no answer\./ ) );
 		await t.test( 'a slow server', async () => plays( await record( '/slow' ), /\/slow$/ ) );
+		await t.test( 'the threads of the game never answer', async () => {
+
+			const x = await record( '/threads' ), y = await record( '/threads-script' );
+			plays( x, /threads$/ );
+			assert.match( x.pages[ 0 ].gpuTest?.text ?? x.pages[ 0 ].notes.join( ' ' ), /^GPU test: /, 'the game still runs after the recording' );
+			assert.equal( y.pages[ 0 ].functions?.[ 0 ].name, 'findPaths', y.err );
+			for ( const { seconds } of [ x, y ] ) assert.ok( seconds < 25, `${ seconds } seconds` );
+
+		} );
+		await t.test( 'the game stands still when the recording ends', async () => {
+
+			const x = await record( '/freeze', { seconds: 2 } );
+			plays( x, /\/freeze$/ );
+			assert.ok( x.pages[ 0 ].longestFrameMs > 6500, `${ x.pages[ 0 ].longestFrameMs } ms` );
+
+		} );
 		await t.test( 'an endless loop', async () => {
 
+			// Only Chrome can stop it. In Firefox, the command waits until somebody presses Ctrl+C, or for 30 seconds.
+
+			if ( name === 'firefox' && windows ) return fails( await record( '/loop' ), /The page has not answered for 30 seconds.*endless loop/ );
+			if ( name === 'firefox' ) return fails( await record( '/loop', { during: async ( { child, says } ) => { await says( /does not answer at the moment.*Ctrl\+C/ ); child.kill( 'SIGINT' ); } } ), /Stopped after \d+ seconds\. The page has not answered for 3 seconds.*endless loop/, 130 );
 			const x = await record( '/loop' );
-			if ( name === 'firefox' ) return fails( x, /does not answer any more.*endless loop/ ); // only Chrome can stop such a loop
 			plays( x, /\/loop$/ );
 			assert.ok( x.pages[ 0 ].longestFrameMs > 1000, `${ x.pages[ 0 ].longestFrameMs } ms` );
 
@@ -256,13 +326,20 @@ for ( const name of names ) {
 
 		const tests = ( x, address ) => { plays( x, address ); assert.match( x.err, /Testing the GPU/ ); };
 
-		await t.test( 'the answer', async () => { const x = await record( '/gpu' ); tests( x, /\/gpu$/ ); assert.match( x.pages[ 0 ].gpuTest?.text ?? '', /^GPU test: / ); } );
+		await t.test( 'the answer', async () => {
+
+			const x = await record( '/gpu' );
+			tests( x, /\/gpu$/ );
+			assert.match( x.pages[ 0 ].gpuTest?.text ?? '', /^GPU test: / );
+			assert.equal( typeof x.pages[ 0 ].gpuTest.unclear, 'boolean' );
+
+		} );
 		await t.test( 'the test fails', async () => {
 
 			const x = await record( '/gpu-fails' );
 			tests( x, /fails$/ );
 			assert.equal( x.pages[ 0 ].gpuTest, null );
-			assert.ok( x.pages[ 0 ].notes.includes( 'The GPU test did not work: not today.' ), x.pages[ 0 ].notes.join( ' ' ) );
+			assert.ok( x.pages[ 0 ].notes.includes( 'The GPU test did not work: "stutterscope: not today."' ), x.pages[ 0 ].notes.join( ' ' ) );
 
 		} );
 		await t.test( 'Ctrl+C during the test', { skip: windows && 'a program cannot send Ctrl+C on Windows' }, async () => {
@@ -278,9 +355,10 @@ for ( const name of names ) {
 
 	test( `${ name }: no answer, but the reason`, { skip }, async ( t ) => {
 
-		await t.test( 'nothing is drawn', async () => fails( await record( '/nothing' ), /No game was seen/ ) );
+		await t.test( 'nothing is drawn', async () => fails( await record( '/nothing' ), /No game was seen.*still loading.*--skip/ ) );
 		if ( name === 'firefox' ) await t.test( 'a worker', async () => fails( await record( '/worker' ), /Firefox does not let this tool into workers/ ) );
 		await t.test( 'no WebGL and no WebGPU', async () => fails( await record( '/no-webgl' ), /neither WebGL nor WebGPU/ ) );
+		if ( name !== 'firefox' ) await t.test( 'a name and a password are missing', async () => fails( await record( '/private' ), /asks for a name and a password/ ) ); // Firefox waits a minute for them
 		await t.test( 'not found', async () => fails( await record( '/missing' ), /did not open: the server answered 404/ ) );
 
 	} );
@@ -323,9 +401,18 @@ for ( const name of names ) {
 			assert.match( x.pages[ 0 ].notes.join(), /Stopped after \d seconds?\./ );
 
 		} );
+		await t.test( 'Ctrl+C while the game hangs', posix, async () => {
+
+			const x = await record( '/hangs-later', { seconds: 60, during: async ( { child, says } ) => { await says( /Recording/ ); await sleep( 5000 ); child.kill( 'SIGINT' ); } } );
+			plays( x, /hangs-later$/ );
+			assert.ok( x.seconds < 25, `${ x.seconds } s` );
+			if ( name === 'firefox' ) assert.match( x.pages[ 0 ].notes[ 0 ], /^Stopped after \d seconds\. The page has not answered for 3 seconds.*endless loop/ );
+			else assert.ok( x.pages[ 0 ].longestFrameMs > 2000, `${ x.pages[ 0 ].longestFrameMs } ms` );
+
+		} );
 		await t.test( 'Ctrl+C twice quits', posix, async () => {
 
-			// After the first one, the command waits 3 s for the last look at a page that hangs
+			// After the first one, the command waits for the last look at a page that hangs
 
 			fails( await record( '/loop', { seconds: 60, during: async ( { child, says } ) => { await says( /Recording/ ); await sleep( 2500 ); child.kill( 'SIGINT' ); await sleep( 400 ); child.kill( 'SIGINT' ); } } ), /./, 130 );
 
@@ -374,6 +461,28 @@ test( 'chrome: new tabs and workers', { skip: missing( 'chrome' ) }, async ( t )
 
 } );
 
+test( 'chrome: pages that the browser does not simply open', { skip: missing( 'chrome' ) }, async ( t ) => {
+
+	// This name leads to our server, but not with https, and all others lead nowhere
+
+	const gone = await serve(), dangerous = 'http://game.example.com:8080/game';
+	gone.close();
+	const visit = ( address, ...flags ) => run( 'chrome', [ address, '--seconds', '1', `--browser-flag=--host-resolver-rules=MAP game.example.com:80 ${ server.at }, MAP game.example.com:8080 ${ server.at }, MAP game.example.com:443 ${ gone.at }, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`, ...flags ] );
+
+	for ( const [ address, words, ...flags ] of [
+		[ dangerous, /^http:\/\/game\.example\.com:8080\/game did not open: this browser warns of this page, so it was not opened\.$/m, `--browser-flag=--mark_as_phishing=${ dangerous }` ], // Chrome's own switch for tests
+		[ 'game.example.com/game', /^http:\/\/game\.example\.com\/game did not open: this browser asks first whether to open it, probably because it has no https\./m ]
+	] ) {
+
+		const x = await visit( address, ...flags );
+		if ( x.code === 0 ) { t.diagnostic( `this version of Chrome opens ${ address } at once` ); continue; }
+		assert.match( x.err, words );
+		assert.equal( x.code, 1 );
+
+	}
+
+} );
+
 test( 'a certificate that nobody has signed', async ( t ) => {
 
 	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'stutterscope-test-' ) ), [ key, cert ] = [ 'key', 'cert' ].map( ( x ) => path.join( folder, x ) );
@@ -386,6 +495,28 @@ test( 'a certificate that nobody has signed', async ( t ) => {
 		const x = await run( name, [ `localhost:${ secure.port }/game`, '--seconds', '1', '--json' ] );
 		assert.equal( x.code, 0, x.err );
 		assert.match( x.pages[ 0 ].address, /^https:/ );
+
+		// Only the game itself may have one. Else somebody in the same Wi-Fi could replace a script that the game loads from the internet. The address of
+		// the other server leads to this computer too, but the command does not know that.
+
+		for ( const address of [ `localhost:${ secure.port }/foreign?${ secure.port }`, `http://${ server.at }/foreign?${ secure.port }` ] ) {
+
+			const y = await run( name, [ address, '--seconds', '1', '--json' ] );
+			assert.equal( y.code, 0, y.err );
+			assert.match( y.pages[ 0 ].address, /foreign\?refused$/ );
+
+		}
+
+		// Development servers often lead from http to https on another port. Firefox can only make an exception for an address that is known before.
+
+		const moved = await run( name, [ `${ server.at }/to?https://localhost:${ secure.port }/game`, '--seconds', '1', '--json' ] );
+		if ( name === 'firefox' ) assert.match( moved.err, /leads to a page whose certificate is not valid.* So give the https address itself\.\n$/ );
+		assert.equal( moved.code, name === 'firefox' ? 1 : 0, moved.err );
+
+		if ( windows ) return; // it does not reach this computer with such an address
+		const z = await run( name, [ `https://[::ffff:127.0.0.1]:${ secure.port }/game`, '--seconds', '1' ] );
+		assert.match( z.err, /its certificate is not valid\. That is only accepted for addresses on this computer\.\n$/ );
+		assert.equal( z.code, 1 );
 
 	} );
 
@@ -437,6 +568,20 @@ test( 'firefox: nobody else can use the port', { skip: missing( 'firefox' ) }, a
 		assert.deepEqual( await firefox.ask( 'location.pathname' ), [ '/game' ] );
 
 	} finally { await firefox.close(); }
+
+} );
+
+// Chrome puts a socket there, and their names have a limit. The folder must be free of its leftovers too.
+
+test( 'chrome: a temporary folder with a long name', { skip: windows ? 'Windows has no such sockets' : missing( 'chrome' ) }, async () => {
+
+	const folder = fs.mkdtempSync( path.join( '/tmp', 'st-' ) ), long = path.join( folder, 'x'.repeat( 80 ) );
+	folders.add( folder );
+	fs.mkdirSync( long );
+	const x = await run( 'chrome', [ `${ server.at }/game`, '--seconds', '1', '--json' ], { env: { TMPDIR: long } } );
+	assert.equal( x.code, 0, x.err );
+	assert.deepEqual( fs.readdirSync( long ), [] );
+	fs.rmSync( folder, { recursive: true } );
 
 } );
 

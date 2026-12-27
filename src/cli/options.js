@@ -13,7 +13,7 @@ export class Problem extends Error {
 
 export const HELP = `stutterscope says why a WebGL or WebGPU game stutters.
 
-  npx stutterscope <address or file> [options]
+  stutterscope <address or file> [options]
 
 It opens the game in a new window of a browser on this computer, with an empty
 profile. Play the game, then read the answer here. If the GPU may be the limit, a
@@ -29,8 +29,8 @@ test of a few seconds at the end finds out what keeps it busy.
   --help, --version
 
 Examples
-  npx stutterscope localhost:5173
-  npx stutterscope https://example.com/game --skip 10 --browser firefox
+  stutterscope localhost:5173
+  stutterscope https://example.com/game --skip 10 --browser firefox
 
 Ctrl+C ends the recording early and prints the answer. A second Ctrl+C quits.
 
@@ -51,8 +51,9 @@ export function parse( args ) {
 
 	const { values, positionals, tokens } = parseArgs( { args, options: OPTIONS, allowPositionals: true, strict: false, tokens: true } );
 	const wrong = ( message ) => { throw new Problem( `${ message } See stutterscope --help.`, 2 ); };
+	const asks = ( ...spellings ) => tokens.some( ( { kind, index } ) => kind === 'option' && spellings.includes( args[ index ] ) );
 	const options = { address: positionals[ 0 ], seconds: 30, skip: 0, browser: undefined, flags: values[ 'browser-flag' ] ?? [], json: values.json === true, headless: values.headless === true,
-		sandbox: values[ 'no-sandbox' ] === undefined, help: values.help === true, version: values.version === true };
+		sandbox: values[ 'no-sandbox' ] === undefined, help: asks( '-h', '--help' ), version: asks( '-v', '--version' ) };
 
 	if ( options.help || options.version ) return options;
 
@@ -60,10 +61,14 @@ export function parse( args ) {
 
 		if ( kind !== 'option' ) continue;
 
-		if ( Object.hasOwn( OPTIONS, name ) === false ) {
+		// Browsers write "-headless". For parseArgs that is the same as -h -e -a -d and so on.
 
-			const near = Object.keys( OPTIONS ).find( ( x ) => x.startsWith( name ) || name.startsWith( x ) );
-			wrong( `There is no option ${ args[ index ] }.${ near && rawName.startsWith( '--' ) ? ` Did you mean --${ near }?` : '' }` );
+		const typed = args[ index ].replace( /=.*/s, '' );
+
+		if ( Object.hasOwn( OPTIONS, name ) === false || typed !== rawName ) {
+
+			const word = typed.replace( /^-+/, '' ), near = Object.keys( OPTIONS ).find( ( x ) => x.startsWith( word ) || word.startsWith( x ) );
+			wrong( `There is no option ${ args[ index ] }.${ near ? ` Did you mean --${ near }?` : '' }` );
 
 		}
 

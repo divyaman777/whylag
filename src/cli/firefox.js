@@ -11,10 +11,12 @@
  */
 
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { didNotOpen, isThisComputer } from './address.js';
-import { launch } from './launch.js';
+import { launch, noPage } from './launch.js';
 import { Problem } from './options.js';
 import { fromFirefox } from './profile.js';
 import { RECORDER } from './recorder.js';
@@ -34,9 +36,13 @@ const settings = ( profile ) => ( {
 	'app.update.disabledForTesting': true, 'app.update.lastUpdateTime.background-update-timer': Math.floor( Date.now() / 1000 ), 'browser.privacySegmentation.createdShortcut': true, 'browser.taskbar.lists.enabled': false,
 	'browser.crashReports.unsubmittedCheck.enabled': false, 'browser.crashReports.cleanupCheck.enabled': false, 'browser.download.folderList': 2, 'browser.download.dir': profile,
 
-	// Remote control makes these two weaker. A page from a file could then read all other files, and a page could open as many tabs as it likes.
+	// Remote control switches some protections off, because they are in the way of tests (RecommendedPreferences.sys.mjs). Here they are as usual: a page
+	// from a file cannot read all other files, bad pages and downloads are announced, a button cannot be clicked in the moment in which it appears, and
+	// a page cannot open tabs, ask questions or go to other pages without an end.
 
-	'security.fileuri.strict_origin_policy': true, 'dom.disable_open_during_load': true
+	'security.fileuri.strict_origin_policy': true, 'browser.safebrowsing.malware.enabled': true, 'browser.safebrowsing.phishing.enabled': true, 'browser.safebrowsing.downloads.enabled': true, 'browser.safebrowsing.blockedURIs.enabled': true,
+	'security.notification_enable_delay': 500, 'dom.input_events.security.minNumTicks': 3, 'dom.input_events.security.minTimeElapsedInMS': 100,
+	'dom.disable_open_during_load': true, 'dom.successive_dialog_time_limit': 3, 'dom.navigation.navigationRateLimit.count': 200
 
 } );
 
@@ -76,16 +82,42 @@ export function refuseUpdate( program, { platform = process.platform, env = proc
 
 }
 
+/**
+ * A server on this computer may have a certificate that nobody has signed, because nobody else can answer there. All others may not: somebody in the
+ * same Wi-Fi could replace what the game loads from them. Firefox can only be told to accept all, or exactly one, with a line in its profile.
+ * @return {Promise<string>} This line, or nothing if no certificate is there.
+ */
+const exceptionFor = ( address, timeout ) => new Promise( ( resolve ) => {
+
+	const { hostname, port } = new URL( address ), host = hostname.replace( /^\[|\]$/g, '' );
+	const socket = tls.connect( { host: host.endsWith( 'localhost' ) ? 'localhost' : host, port: port || 443, ...( net.isIP( host ) ? {} : { servername: host } ), rejectUnauthorized: false, timeout }, () => {
+
+		resolve( `${ hostname }:${ port || 443 }:\tOID.2.16.840.1.101.3.4.2.1\t${ socket.getPeerCertificate().fingerprint256 }\t\n` ); // nsCertOverrideService.cpp
+		socket.destroy();
+
+	} );
+	for ( const end of [ 'error', 'timeout', 'close' ] ) socket.on( end, () => { resolve( '' ); socket.destroy(); } );
+
+} );
+
+/** Firefox describes every value with its type. JSON.stringify() in the page would be shorter, but some old libraries change what it does. */
+const valueOf = ( { type, value } ) => type === 'array' ? value.map( valueOf ) : type === 'object' ? Object.fromEntries( value.map( ( [ name, x ] ) => [ name, valueOf( x ) ] ) ) : type === 'number' ? Number( value ) : type === 'null' ? null : value;
+
 /** @return {Object} The same as openChrome(). */
 export async function openFirefox( browser, { headless, flags, list, each } ) {
 
 	refuseUpdate( browser.program );
 
+	// Without a scheme, https is only a guess. Some servers for http say nothing at all when they are asked for a certificate, Python's for example.
+
+	const exceptions = await Promise.all( list.filter( ( x ) => x.startsWith( 'https:' ) && isThisComputer( x ) ).map( ( x ) => exceptionFor( x, list.length > 1 ? 1000 : 5000 ) ) );
+
 	const { child, ended, clean } = launch( browser, {
 		args: ( profile ) => {
 
+			fs.writeFileSync( path.join( profile, 'cert_override.txt' ), exceptions.join( '' ) );
 			fs.writeFileSync( path.join( profile, 'user.js' ), Object.entries( settings( profile ) ).map( ( [ name, value ] ) => `user_pref(${ JSON.stringify( name ) }, ${ JSON.stringify( value ) });\n` ).join( '' ) );
-			return [ '--remote-debugging-port=0', '--no-remote', '--new-instance', '--profile', profile, ...( headless ? [ '--headless' ] : [] ), ...( { win32: [ '--wait-for-browser' ], darwin: [ '--foreground' ] }[ process.platform ] ?? [] ), ...flags, 'about:blank' ];
+			return [ '--remote-debugging-port=0', '--no-remote', '--new-instance', '--profile', profile, ...( headless ? [ '--headless' ] : [] ), ...( { win32: [ '--wait-for-browser' ], darwin: [ '--foreground' ] }[ process.platform ] ?? [] ), ...flags, 'about:blank#0' ]; // with an empty page, Firefox puts the keyboard into the address bar, and it stays there (browser-init.js, _setInitialFocus)
 
 		},
 
@@ -120,8 +152,8 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 
 	const evaluate = async ( context, expression, limit ) => {
 
-		const { type, result } = await send( 'script.evaluate', { expression: `( async () => JSON.stringify( await ( ${ expression } ) ) )()`, target: { context }, awaitPromise: true }, { limit } );
-		return type === 'success' && result.type === 'string' ? JSON.parse( result.value ) : undefined;
+		const { type, result } = await send( 'script.evaluate', { expression, target: { context }, awaitPromise: true }, { limit } );
+		return type === 'success' ? valueOf( result ) : undefined;
 
 	};
 
@@ -177,30 +209,31 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 			const read = ( text ) => { output += text; const x = output.match( /listening on (ws:\/\/\S+)/ ); if ( x !== null ) { child.stderr.off( 'data', read ); resolve( x[ 1 ] ); } };
 			child.stderr.on( 'data', read );
 			ended.then( reject );
-			setTimeout( () => reject( new Problem( 'Firefox did not answer within 60 seconds.' ) ), 60000 ).unref();
+			setTimeout( () => reject( new Problem( noPage( browser.name ) ) ), 60000 ).unref();
 
 		} );
 
+		process.env.no_proxy = '127.0.0.1'; // with NODE_USE_ENV_PROXY, Node asks the proxy of the company for this address too. The browser has its own copy of the environment already.
 		socket = new WebSocket( address + '/session' );
 		socket.addEventListener( 'message', ( { data } ) => hear( data ) );
 		await new Promise( ( resolve, reject ) => { socket.addEventListener( 'open', resolve ); socket.addEventListener( 'error', () => reject( new Problem( 'Firefox does not let itself be controlled.' ) ) ); } );
 		socket.addEventListener( 'close', () => end( new Problem( 'The browser was closed.' ) ) );
 
-		// The page's questions stay open for the user. A certificate that is not valid is only accepted if the game is on this computer.
+		// The page's questions stay open for the user
 
-		const { capabilities } = await send( 'session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' }, acceptInsecureCerts: list.every( isThisComputer ) } } }, { limit: 60 } )
+		const { capabilities } = await send( 'session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } }, { limit: 60 } )
 			.catch( ( { message } ) => { throw new Problem( `Firefox does not let itself be controlled: ${ message.replace( /\.$/, '' ) }.` ); } );
 		for ( const name of Object.keys( events ) ) await send( 'session.subscribe', { events: [ name ] } ).catch( () => {} ); // older versions do not know all of them
 		await send( 'script.addPreloadScript', { functionDeclaration: `() => {\n${ RECORDER }\n}` } );
-		canProfile = await send( 'moz:profiler.start', { entries: 2 ** 23, interval: each, features: [ 'js' ], threads: [ 'GeckoMain', 'DOM Worker' ] } ).then( () => true, () => false ); // since version 154
-		if ( headless === false ) await maximize( send );
+		canProfile = await send( 'moz:profiler.start', { entries: 2 ** 23, interval: each, features: [ 'js' ], threads: [ 'GeckoMain' ] } ).then( () => true, () => false ); // since version 154
+		await maximize( send );
 		return { version: `Firefox/${ capabilities.browserVersion }`, go, ask, profiles, over, close };
 
 	} catch ( error ) { clean(); throw error; }
 
 }
 
-/** Like the window that Chrome opens. Not every version can do this, and it does not matter much. */
+/** Like the window that Chrome opens, also when nobody sees it. Not every version can do this, and it does not matter much. */
 async function maximize( send ) {
 
 	try {

@@ -13,7 +13,10 @@
  * Kinds: `page` a function of the page, `browser` one that is built in, `ours` one of this tool, `gc`, `idle`, `other` the browser's own work.
  */
 
+import { nameOf, quoted } from './answers.js';
+
 export const OURS = 'stutterscope'; // Chrome calls all code of this tool so
+const GC = 'garbage collection', BROWSER = 'the browser itself', NAMELESS = 'a function without a name';
 const CLOCK = 'stutterscopeClock';
 
 /** What the page with this recorder answers for the comparison of the clocks, and the start and length of its frames. */
@@ -112,9 +115,9 @@ export function busiest( { calls, looks }, clock, frames ) {
 		if ( kind === 'browser' || kind === 'ours' ) while ( owner >= 0 && calls[ owner ].kind !== 'page' ) { if ( calls[ owner ].kind === 'ours' ) isOurs = true; owner = calls[ owner ].parent; }
 		if ( kind === 'idle' || ( isOurs && owner < 0 ) ) continue;
 
-		const what = kind === 'gc' ? 'garbage collection' : kind === 'other' || owner < 0 ? 'the browser itself' : null;
+		const what = kind === 'gc' ? GC : kind === 'other' || owner < 0 ? BROWSER : null;
 		const place = what === null ? calls[ owner ] : { name: what, file: '', line: 0, column: 0 }, key = [ place.name, place.file, place.line, place.column ].join( '\n' );
-		if ( found.has( key ) === false ) found.set( key, { name: place.name || 'a function without a name', file: place.file, line: place.line, column: place.column, ms: 0, inside: new Map() } );
+		if ( found.has( key ) === false ) found.set( key, { name: nameOf( place.name ) || NAMELESS, file: nameOf( place.file, 300 ), line: place.line, column: place.column, ms: 0, inside: new Map() } );
 
 		const x = found.get( key );
 		x.ms += ms;
@@ -127,7 +130,7 @@ export function busiest( { calls, looks }, clock, frames ) {
 	return [ ...found.values() ].sort( ( a, b ) => b.ms - a.ms ).map( ( { inside, ms, ...x } ) => {
 
 		const [ [ most, time ] = [ null, 0 ] ] = [ ...inside ].sort( ( a, b ) => b[ 1 ] - a[ 1 ] );
-		return { ...x, ms, share: ms / total, mostly: time > ms / 2 ? most : null };
+		return { ...x, ms, share: ms / total, mostly: time > ms / 2 ? nameOf( most ) : null };
 
 	} );
 
@@ -139,9 +142,9 @@ export function inWords( list, which ) {
 	if ( list === null ) return '';
 	if ( list.reduce( ( sum, x ) => sum + x.share, 0 ) < 0.2 ) return `The page itself did almost nothing in ${ which }. It waited for another part of the browser, or for another program.`;
 
-	const short = ( file ) => file.replace( /[?#].*/s, '' ).split( '/' ).pop() || file; // three.module.js
+	const short = ( file ) => /^data:/.test( file ) ? 'data:' : quoted( file.replace( /[?#].*/s, '' ).split( '/' ).pop() || file, 60 ); // three.module.js
 	const lines = list.filter( ( x ) => x.share >= Math.min( 0.03, list[ 0 ].share / 2 ) ).slice( 0, 8 ).map( ( { name, file, line, column, share, mostly } ) =>
-		`${ String( Math.round( 100 * share ) ).padStart( 3 ) }%  ${ name.slice( 0, 80 ) }${ file === '' ? '' : `  ${ short( file ) }:${ line }:${ column }` }${ mostly === null ? '' : `, mostly in ${ mostly }` }` );
+		`${ String( Math.round( 100 * share ) ).padStart( 3 ) }%  ${ [ GC, BROWSER, NAMELESS ].includes( name ) ? name : quoted( name, 80 ) }${ file === '' ? '' : `  ${ short( file ) }:${ line }:${ column }` }${ mostly === null ? '' : `, mostly in ${ quoted( mostly, 80 ) }` }` );
 	if ( list[ 0 ].column > 500 ) lines.push( 'If these names tell you nothing, the game was built without them. A development version shows the real ones.' ); // minified, or WebAssembly
 	return [ `These functions took the most time in ${ which }:`, ...lines ].join( '\n' );
 

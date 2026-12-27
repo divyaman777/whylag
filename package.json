@@ -1,6 +1,6 @@
 {
   "name": "stutterscope",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Tells you why a WebGL or WebGPU game stutters in the browser, in plain words.",
   "license": "MIT",
   "author": "divyaman777",
@@ -11,16 +11,28 @@
   "homepage": "https://github.com/divyaman777/stutterscope#readme",
   "bugs": "https://github.com/divyaman777/stutterscope/issues",
   "type": "module",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
   "exports": {
-    ".": "./src/index.js",
-    "./three-warmup": "./src/three-warmup.js",
-    "./console": "./dist/stutterscope.js"
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./three-warmup": {
+      "types": "./types/three-warmup.d.ts",
+      "default": "./src/three-warmup.js"
+    },
+    "./console": {
+      "types": "./types/console.d.ts",
+      "default": "./dist/stutterscope.js"
+    }
   },
   "bin": {
     "stutterscope": "bin/stutterscope.mjs"
   },
   "files": [
     "src",
+    "types",
     "dist",
     "bin/stutterscope.mjs",
     "AI-GUIDE.md"
@@ -28,19 +40,24 @@
   "scripts": {
     "build": "node bin/build.mjs",
     "prepack": "node bin/build.mjs",
+    "prepublishOnly": "npm test",
     "demo": "node test/serve.mjs 8960",
-    "test": "node --test \"test/unit/**/*.test.mjs\"",
+    "test": "node --test \"test/unit/**/*.test.mjs\" test/three-warmup/links.test.mjs test/three-warmup/types.test.mjs",
     "test:cli": "node --test \"test/cli/**/*.test.mjs\"",
-    "test:browser": "node test/run.mjs"
+    "test:browser": "node test/run.mjs",
+    "test:warmup": "node --test test/three-warmup/warmup.test.mjs"
   },
   "keywords": [
     "webgl",
     "webgpu",
     "threejs",
     "babylonjs",
+    "playcanvas",
     "performance",
     "stutter",
     "jank",
+    "fps",
+    "gpu",
     "shader",
     "game",
     "profiler"
@@ -48,7 +65,9 @@
   "engines": {
     "node": ">=22"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/stutterscope.js"
+  ],
   "devDependencies": {
     "three": "0.188.0",
     "three-r128": "npm:three@0.128.0",

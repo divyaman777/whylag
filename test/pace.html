@@ -1,16 +1,136 @@
-<!doctype html><meta charset=utf-8><title>paceFrames test</title><canvas id=c width=1280 height=720></canvas>
-<script type=module>
-// Checks paceFrames(): fewer waiting frames, cancel works, other loops are not held back, stop() restores everything. ?tag=x
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: paceFrames()</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// Measures what paceFrames() does, with and without in turn:
+//   1. If the GPU is too slow, the player has to see the pictures earlier, and just as many of them.
+//   2. If the page itself is too slow, nothing may change. While the page works, it hears nothing from the GPU, so this is easy to get wrong.
+// ?api=webgpu uses WebGPU, ?gpu=low-power or ?gpu=high-performance chooses the graphics chip. The window has to be visible.
+
 import { paceFrames } from '../src/pace.js';
-const P=new URLSearchParams(location.search),gl=document.getElementById('c').getContext('webgl2'),raf0=window.requestAnimationFrame,draw0=gl.drawArrays;
-const mk=(t,s)=>{const h=gl.createShader(t);gl.shaderSource(h,'#version 300 es\n'+s);gl.compileShader(h);return h},p=gl.createProgram();
-gl.attachShader(p,mk(gl.VERTEX_SHADER,'void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}'));
-gl.attachShader(p,mk(gl.FRAGMENT_SHADER,'precision highp float;uniform int n;out vec4 o;void main(){float a=gl_FragCoord.x*.01;for(int i=0;i<n;i++)a=sin(a+gl_FragCoord.y);o=vec4(a,.2,.3,1);}'));gl.linkProgram(p);gl.useProgram(p);const un=gl.getUniformLocation(p,'n');
-const run=(ms,n)=>new Promise(done=>{const out=[],lag=[];let frames=0,t0=0,max=0;const own=raf0.bind(window),poll=()=>{while(out.length&&gl.getSyncParameter(out[0][1],gl.SYNC_STATUS)===gl.SIGNALED){const[t,s]=out.shift();gl.deleteSync(s);lag.push(performance.now()-t)}max=Math.max(max,out.length);if(!poll.end)own(poll)};own(poll);
- const f=t=>{if(!t0)t0=t;if(t-t0>ms){poll.end=true;lag.sort((a,b)=>a-b);return done({fps:+(1000*frames/(t-t0)).toFixed(1),lagMedianMs:+(lag[lag.length>>1]||0).toFixed(1),lagWorstMs:+(lag.at(-1)||0).toFixed(1),mostWaiting:max})}
-  gl.uniform1i(un,n);gl.drawArrays(gl.TRIANGLES,0,3);out.push([performance.now(),gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)]);gl.flush();frames++;requestAnimationFrame(f)};requestAnimationFrame(f)});
-const rest=ms=>new Promise(r=>setTimeout(r,ms));const px=new Uint8Array(4),one=()=>{const t=performance.now();gl.uniform1i(un,n);gl.drawArrays(gl.TRIANGLES,0,3);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return performance.now()-t};let n=64;one();while(n<20000&&Math.min(one(),one())<40){n=Math.round(n*1.4);await rest(50)}await rest(300);
-const rows=[];for(let i=0;i<3;i++){rows.push({paced:false,...await run(2500,n)});await rest(600);const k=paceFrames();rows.push({paced:true,...await run(2500,n),skipped:k.skipped});k.stop();await rest(600)}
-const k=paceFrames();let ticks=0,cancelled=true;const idle=()=>{if(++ticks<20)requestAnimationFrame(idle)};requestAnimationFrame(idle);cancelAnimationFrame(requestAnimationFrame(()=>{cancelled=false}));const slow=run(1200,n);await slow;const a=ticks===20;k.stop();
-await fetch('/result',{method:'POST',body:JSON.stringify({tag:P.get('tag'),test:'pace',ua:navigator.userAgent.match(/(Firefox|Chrome)\/[\d.]+/)?.[0],visible:document.visibilityState,n,rows,checks:{otherLoopFinished:a,cancelWorks:cancelled,restored:window.requestAnimationFrame===raf0&&gl.drawArrays===draw0}})});document.title='done';
+import { busy, calibrate, calibrateQueue, createProgram, finish, finished, FULL_SCREEN, measureScreen, middle, query, skip, wait } from './lib.js';
+
+const canvas = document.getElementById( 'canvas' ), raf = window.requestAnimationFrame;
+let draw, ask, queue = null, unchanged = null; // ask: gives a function that tells whether the GPU has finished everything so far
+
+if ( query.get( 'api' ) === 'webgpu' ) {
+
+	const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+	if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+	const device = await adapter.requestDevice(), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat(), submit = GPUQueue.prototype.submit;
+	device.lost.then( ( info ) => finish( { error: `The browser lost the graphics device: ${ info.message || info.reason }` } ) );
+	queue = device.queue;
+	context.configure( { device, format } );
+
+	const module = device.createShaderModule( { code: `
+		@group( 0 ) @binding( 0 ) var<uniform> work: u32;
+		@vertex fn vertex( @builtin( vertex_index ) i: u32 ) -> @builtin( position ) vec4f { return vec4f( vec2f( f32( i & 1 ), f32( i >> 1 ) ) * 4.0 - 1.0, 0.0, 1.0 ); }
+		@fragment fn fragment( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { var a = p.x * 0.01; for ( var i = 0u; i < work; i ++ ) { a = sin( a + p.y ); } return vec4f( a, 0.2, 0.3, 1.0 ); }` } );
+	const pipeline = device.createRenderPipeline( { layout: 'auto', vertex: { module }, fragment: { module, targets: [ { format } ] } } );
+	const buffer = device.createBuffer( { size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } ), group = device.createBindGroup( { layout: pipeline.getBindGroupLayout( 0 ), entries: [ { binding: 0, resource: { buffer } } ] } );
+
+	draw = ( n ) => {
+
+		queue.writeBuffer( buffer, 0, new Uint32Array( [ n ] ) );
+		const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+		pass.setPipeline( pipeline );
+		pass.setBindGroup( 0, group );
+		pass.draw( 3 );
+		pass.end();
+		queue.submit( [ encoder.finish() ] );
+
+	};
+
+	ask = () => { let done = false; queue.onSubmittedWorkDone().then( () => { done = true; } ); return () => { if ( done === false ) submit.call( queue, [] ); return done; }; }; // the empty submit() wakes up Firefox before version 164
+	unchanged = () => GPUQueue.prototype.submit === submit;
+
+} else {
+
+	const gl = canvas.getContext( 'webgl2', { antialias: false } ), original = gl.drawArrays;
+	const pixels = createProgram( gl, FULL_SCREEN, 'uniform int work; void main() { float a = gl_FragCoord.x * 0.01; for ( int i = 0; i < work; i ++ ) a = sin( a + gl_FragCoord.y ); color = vec4( a, 0.2, 0.3, 1.0 ); }' ), work = gl.getUniformLocation( pixels, 'work' );
+	draw = ( n ) => { gl.useProgram( pixels ); gl.uniform1i( work, n ); gl.drawArrays( gl.TRIANGLES, 0, 3 ); };
+	ask = () => { const sync = gl.fenceSync( gl.SYNC_GPU_COMMANDS_COMPLETE, 0 ); gl.flush(); return () => { if ( gl.getSyncParameter( sync, gl.SYNC_STATUS ) !== gl.SIGNALED ) return false; gl.deleteSync( sync ); return true; }; };
+	unchanged = () => gl.drawArrays === original;
+
+}
+
+await measureScreen( () => draw( 1 ) );
+const heavy = queue === null ? await calibrate( draw, 32, 45, 40000 ) : await calibrateQueue( queue, draw, 32, 45, 40000 );
+const rest = async () => { if ( queue === null ) await wait( 300 ); else await finished( queue ); };
+
+// How long a picture takes until it is finished, how many are waiting, and how many are finished per second
+
+const run = ( ms, script, load ) => new Promise( ( resolve ) => {
+
+	const open = [], delays = [], ends = [];
+	let start = 0, most = 0, on = true;
+
+	const look = () => { // with a timer, so that paceFrames() has nothing to do with it
+
+		while ( open.length > 0 && open[ 0 ].done() ) { delays.push( performance.now() - open.shift().t ); ends.push( performance.now() ); }
+		most = Math.max( most, open.length );
+		if ( on || open.length > 0 ) { setTimeout( look, 2 ); return; }
+		const times = ends.slice( 3 );
+		resolve( { frameMs: + ( ( times.at( - 1 ) - times[ 0 ] ) / ( times.length - 1 ) ).toFixed( 1 ), delayMs: + middle( delays ).toFixed( 1 ), mostWaiting: most } );
+
+	};
+
+	const loop = ( t ) => {
+
+		if ( start === 0 ) start = t;
+		if ( t - start > ms ) { on = false; return; }
+		requestAnimationFrame( loop );
+		busy( script );
+		draw( load );
+		open.push( { t: performance.now(), done: ask() } );
+
+	};
+
+	requestAnimationFrame( loop );
+	look();
+
+} );
+
+// name: [ milliseconds of the page, part of the heavy load for the GPU, seconds ]
+
+const games = { 'the GPU is the limit': [ 1, 1, 2 ], 'the page is the limit': [ 45, 0.1, 1.2 ], 'the page is the limit, 20 ms': [ 20, 0.1, 1 ], 'the page is the limit, the GPU nearly': [ 30, 0.4, 1.2 ] };
+const out = [], measured = {};
+
+for ( const [ name, [ script, part, seconds ] ] of Object.entries( games ) ) {
+
+	const rows = { without: [], paced: [] };
+	let skipped = 0;
+
+	for ( let i = 0; i < 6; i ++ ) {
+
+		const pacing = i % 2 === 1 ? paceFrames() : null;
+		rows[ pacing === null ? 'without' : 'paced' ].push( await run( 1000 * seconds, script, Math.max( 1, Math.round( part * heavy ) ) ) );
+		if ( pacing !== null ) { skipped += pacing.skipped; pacing.stop(); }
+		await rest();
+
+	}
+
+	const of = ( key ) => Object.values( rows ).map( ( list ) => middle( list.map( ( r ) => r[ key ] ) ) ), [ frameBefore, frameAfter ] = of( 'frameMs' ), [ delayBefore, delayAfter ] = of( 'delayMs' ), most = Math.max( ...rows.paced.map( ( r ) => r.mostWaiting ) );
+	measured[ name ] = { ...rows, skipped };
+	out.push( { name, ok: frameAfter <= 1.05 * frameBefore + 0.5 && ( script > 10 || ( delayAfter <= 1.1 * delayBefore && most <= 3 ) ), top: `a picture every ${ frameBefore } ms without, ${ frameAfter } ms with; seen after ${ delayBefore } ms without, ${ delayAfter } ms with`, share: 0 } );
+
+}
+
+// Loops that do not draw go on at full speed.
+
+const pacing = paceFrames();
+let ticks = 0;
+const idle = () => { if ( ++ ticks < 20 ) requestAnimationFrame( idle ); };
+requestAnimationFrame( idle );
+await run( 1200, 1, heavy );
+pacing.stop();
+out.push( { name: 'other loops', ok: ticks === 20, top: ticks, share: 0 } );
+out.push( { name: 'stop()', ok: window.requestAnimationFrame === raf && unchanged(), top: null, share: 0 } );
+
+await finish( { heavy, games: measured, out } );
 </script>

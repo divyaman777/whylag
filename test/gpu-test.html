@@ -1,0 +1,152 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: GPU test</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// Checks testGpu() on this computer's graphics chip: a game with too many pixels, with too many vertices, and with too many draw calls.
+// ?api=webgpu tests WebGPU. The window has to be visible.
+
+import { diagnose } from '../src/diagnose.js';
+import { busy, calibrate, calibrateQueue, createProgram, finish, finished, FULL_SCREEN, measureScreen, query, skip, wait } from './lib.js';
+
+const canvas = document.getElementById( 'canvas' ), webgpu = query.get( 'api' ) === 'webgpu';
+let pixels, vertices, objects, queue = null;
+const others = {}; // more cases: name -> [ frame, first amount, largest amount, expected answer, expected text ]
+
+if ( webgpu ) {
+
+	const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+	if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+	const device = await adapter.requestDevice(), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat();
+	device.lost.then( ( info ) => finish( { error: `The browser lost the graphics device: ${ info.message }` } ) );
+	context.configure( { device, format } );
+	queue = device.queue;
+
+	const pipeline = ( vertex, fragment ) => { const module = device.createShaderModule( { code: `@group( 0 ) @binding( 0 ) var<uniform> n: vec4u;\n@vertex fn v( @builtin( vertex_index ) i: u32, @builtin( instance_index ) k: u32 ) -> @builtin( position ) vec4f { ${ vertex } }\n@fragment fn f( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { ${ fragment } }` } ); return device.createRenderPipeline( { layout, vertex: { module }, fragment: { module, targets: [ { format } ] } } ); };
+	const entry = device.createBindGroupLayout( { entries: [ { binding: 0, visibility: 3, buffer: {} } ] } ), layout = device.createPipelineLayout( { bindGroupLayouts: [ entry ] } );
+	const uniform = device.createBuffer( { size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } ), group = device.createBindGroup( { layout: entry, entries: [ { binding: 0, resource: { buffer: uniform } } ] } );
+	const full = 'return vec4f( f32( i & 1u ) * 4.0 - 1.0, f32( i >> 1u ) * 4.0 - 1.0, 0.0, 1.0 );';
+	const p1 = pipeline( full, 'var a = p.x * 0.01; for ( var i = 0u; i < n.x; i ++ ) { a = sin( a + p.y ); } return vec4f( a, 0.2, 0.3, 1.0 );' );
+	const p2 = pipeline( 'let q = sin( vec3f( vec3u( i & 1023u, ( i >> 10u ) & 1023u, i >> 20u ) ) * 0.37 ); return vec4f( q.xy * cos( q.yz ) * 0.001, 0.0, 1.0 );', 'return vec4f( 1.0 );' );
+	const p3 = pipeline( 'return vec4f( vec2f( f32( i & 1u ), f32( i >> 1u ) ) * 0.004 + vec2f( f32( k % 200u ), f32( k / 200u ) ) * 0.01 - 1.0, 0.0, 1.0 );', 'return vec4f( 1.0 );' );
+
+	const frame = ( amount, commands ) => {
+
+		device.queue.writeBuffer( uniform, 0, new Uint32Array( [ amount, 0, 0, 0 ] ) );
+		const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+		pass.setBindGroup( 0, group );
+		commands( pass );
+		pass.end();
+		device.queue.submit( [ encoder.finish() ] );
+
+	};
+
+	pixels = ( n ) => frame( n, ( pass ) => { pass.setPipeline( p1 ); pass.draw( 3 ); } );
+	vertices = ( n ) => frame( 1, ( pass ) => { pass.setPipeline( p2 ); pass.draw( n ); } );
+
+	// The vertices inside a render bundle cannot be left out.
+
+	const bundles = new Map();
+	const bundle = ( n ) => {
+
+		if ( bundles.has( n ) === false ) {
+
+			const encoder = device.createRenderBundleEncoder( { colorFormats: [ format ] } );
+			encoder.setPipeline( p2 );
+			encoder.setBindGroup( 0, group );
+			encoder.draw( n );
+			bundles.set( n, encoder.finish() );
+
+		}
+
+		return bundles.get( n );
+
+	};
+
+	others.bundle = [ ( n ) => frame( 1, ( pass ) => pass.executeBundles( [ bundle( n ) ] ) ), 1e6, 4e9, 'geometry or commands', /vertices and 1 draw calls per frame/ ];
+
+	// A compute shader runs in any case.
+
+	const store = device.createBuffer( { size: 65536 * 4, usage: GPUBufferUsage.STORAGE } ), module = device.createShaderModule( { code: `
+		@group( 0 ) @binding( 0 ) var<uniform> n: vec4u;
+		@group( 0 ) @binding( 1 ) var<storage, read_write> list: array<f32>;
+		@compute @workgroup_size( 64 ) fn c( @builtin( global_invocation_id ) id: vec3u ) { var a = f32( id.x ) + list[ id.x ]; for ( var i = 0u; i < n.x; i ++ ) { a = sin( a + 0.1 ); } list[ id.x ] = a; }` } );
+	const compute = device.createComputePipeline( { layout: 'auto', compute: { module } } ), storeGroup = device.createBindGroup( { layout: compute.getBindGroupLayout( 0 ), entries: [ { binding: 0, resource: { buffer: uniform } }, { binding: 1, resource: { buffer: store } } ] } );
+
+	others.compute = [ ( n ) => {
+
+		const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
+		device.queue.writeBuffer( uniform, 0, new Uint32Array( [ n, 0, 0, 0 ] ) );
+		pass.setPipeline( compute );
+		pass.setBindGroup( 0, storeGroup );
+		pass.dispatchWorkgroups( 1024 );
+		pass.end();
+		device.queue.submit( [ encoder.finish() ] );
+		frame( n, ( pass ) => { pass.setPipeline( p3 ); pass.draw( 3 ); } );
+
+	}, 32, 1e6, 'commands', /1 draw calls and 1 calls of compute shaders per frame/ ];
+
+	objects = ( n ) => frame( 1, ( pass ) => { for ( let i = 0; i < n; i ++ ) { pass.setPipeline( i % 2 ? p2 : p3 ); pass.setBindGroup( 0, group ); pass.draw( 3, 1, 0, i ); } } );
+
+} else {
+
+	const gl = canvas.getContext( 'webgl2', { antialias: false } );
+	const p1 = createProgram( gl, FULL_SCREEN, 'uniform int work; void main() { float a = gl_FragCoord.x * 0.01; for ( int i = 0; i < work; i ++ ) a = sin( a + gl_FragCoord.y ); color = vec4( a, 0.2, 0.3, 1.0 ); }' ), work = gl.getUniformLocation( p1, 'work' );
+	const p2 = createProgram( gl, 'void main() { int i = gl_VertexID; vec3 v = vec3( i & 1023, ( i >> 10 ) & 1023, i >> 20 ) * 0.37; v = sin( v ) * cos( v.yzx ); gl_Position = vec4( v.xy * 0.001, 0.0, 1.0 ); }', 'void main() { color = vec4( 1.0 ); }' );
+	const p3 = createProgram( gl, 'uniform vec4 place; void main() { gl_Position = vec4( vec2( gl_VertexID & 1, gl_VertexID >> 1 ) * 0.004 + place.xy, 0.0, 1.0 ); }', 'uniform vec4 place; void main() { color = place; }' ), place = gl.getUniformLocation( p3, 'place' );
+	const textures = [ 0, 1 ].map( () => { const t = gl.createTexture(); gl.bindTexture( gl.TEXTURE_2D, t ); gl.texImage2D( gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array( 4 ) ); return t; } );
+
+	pixels = ( n ) => { gl.useProgram( p1 ); gl.uniform1i( work, n ); gl.drawArrays( gl.TRIANGLES, 0, 3 ); };
+	vertices = ( n ) => { gl.useProgram( p2 ); for ( let left = n; left > 0; left -= 9e6 ) gl.drawArrays( gl.TRIANGLES, 0, Math.min( left, 9e6 ) ); }; // Firefox on a Mac draws nothing if it is more than 10 million at once
+
+	// three.js draws a BatchedMesh like this. At least ten draw calls share the vertices.
+
+	const extension = gl.getExtension( 'WEBGL_multi_draw' );
+	if ( extension !== null ) others.extension = [ ( n ) => { const parts = Math.max( 10, Math.ceil( n / 9e6 ) ); gl.useProgram( p2 ); extension.multiDrawArraysWEBGL( gl.TRIANGLES, new Int32Array( parts ), 0, new Int32Array( parts ).fill( n / parts ), 0, parts ); }, 1e6, 2e8, 'geometry' ];
+
+	objects = ( n ) => { // with changes in between, like a game with many materials
+
+		for ( let i = 0; i < n; i ++ ) {
+
+			gl.useProgram( i % 2 ? p2 : p3 );
+			gl.bindTexture( gl.TEXTURE_2D, textures[ i % 2 ] );
+			if ( i % 2 === 0 ) gl.uniform4f( place, ( i % 200 ) / 100 - 1, ( i / 200 | 0 ) / 100 - 1, 0.5, 1 );
+			gl.drawArrays( gl.TRIANGLES, 0, 3 );
+
+		}
+
+	};
+
+}
+
+await measureScreen( () => pixels( 1 ) );
+const scope = diagnose(), out = [];
+const cases = { pixels: [ pixels, 32, 40000 ], geometry: [ vertices, 1e6, webgpu ? 4e9 : 2e9 ], commands: [ objects, 500, 200000 ], 'JavaScript, not the GPU': [ () => { pixels( 1 ); busy( 40 ); }, 1, 1 ], ...others };
+
+for ( const [ name, [ frame, start, most, answer = name, says = /^/ ] ] of Object.entries( cases ) ) {
+
+	const load = most === 1 ? 1 : queue !== null ? await calibrateQueue( queue, frame, start, 40, most ) : await calibrate( frame, start, 40, most );
+	let on = true;
+	const loop = () => { frame( load ); if ( on ) requestAnimationFrame( loop ); };
+	requestAnimationFrame( loop );
+	await wait( 300 );
+	scope.reset();
+	await wait( 700 );
+	const { main, usualFrameMs } = scope.report(), test = await scope.testGpu();
+	on = false;
+	if ( queue !== null ) await finished( queue );
+	await wait( 300 );
+
+	// Many draw calls also keep JavaScript busy. If that is the limit, the test has to say so.
+
+	const ok = most === 1 ? test.main === null : ( test.main === answer && says.test( test.text ) ) || ( name === 'commands' && test.main === null && main !== 'gpu' );
+	out.push( { name, ok, top: test.main, share: + ( test.shares[ test.main ] || 0 ).toFixed( 2 ), load, recorder: main, usualFrameMs: + usualFrameMs.toFixed( 1 ), text: test.text } );
+
+}
+
+await finish( { api: webgpu ? 'webgpu' : 'webgl2', gpu: scope.report().gpu, out } );
+</script>

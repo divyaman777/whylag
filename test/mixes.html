@@ -1,0 +1,204 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: mixed problems</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// Real games have several loads at the same time. This page plays mixes of them, and then each mix again without each single load. So it is
+// known what each one really costs. Two things are checked:
+//   1. No other cause would have gained much more than the one diagnose() names, or the report shows the two as nearly equal.
+//   2. The gain is about as large as diagnose() has said.
+// ?api=webgpu uses WebGPU, ?gpu=low-power or ?gpu=high-performance chooses the graphics chip. ?part=0 to ?part=3 plays a quarter of the mixes, about 45 seconds each. The window has to be visible.
+
+import { diagnose } from '../src/diagnose.js';
+import { average, busy, calibrate, calibrateQueue, createProgram, finish, finished, FULL_SCREEN, measureScreen, play, query, saidBy, screenMs, skip, wait } from './lib.js';
+
+const canvas = document.getElementById( 'canvas' ), data = new Uint8Array( 128 << 20 ), api = query.get( 'api' ) || 'webgl';
+const matrix = new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
+const place = ( i ) => { matrix[ 12 ] = ( i % 200 ) / 100 - 1; matrix[ 13 ] = ( i / 200 | 0 ) / 100 - 1; };
+let load, queue = null, perMs = 1;
+
+// Each load gets its amount: milliseconds, MiB, or a number of objects. They run in the order in which they are listed here. A graphics load
+// of 0 ms draws an empty picture.
+
+const webgl = () => {
+
+	const gl = canvas.getContext( 'webgl2', { antialias: false } );
+	const pixels = createProgram( gl, FULL_SCREEN, 'uniform int work; void main() { float a = gl_FragCoord.x * 0.01; for ( int i = 0; i < work; i ++ ) a = sin( a + gl_FragCoord.y ); color = vec4( a, 0.2, 0.3, 1.0 ); }' ), work = gl.getUniformLocation( pixels, 'work' );
+	const object = createProgram( gl, 'uniform mat4 a, b, c; void main() { gl_Position = a * b * c * vec4( vec2( gl_VertexID & 1, gl_VertexID >> 1 ) * 0.004, 0.0, 1.0 ); }', 'uniform vec4 tint; void main() { color = tint; }' );
+	const [ a, b, c, tint ] = [ 'a', 'b', 'c', 'tint' ].map( ( name ) => gl.getUniformLocation( object, name ) );
+	const vaos = [ gl.createVertexArray(), gl.createVertexArray() ], textures = [ gl.createTexture(), gl.createTexture() ], picture = gl.createTexture(), buffer = gl.createBuffer(), pixel = new Uint8Array( 4 );
+	for ( const texture of textures ) { gl.bindTexture( gl.TEXTURE_2D, texture ); gl.texStorage2D( gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4 ); }
+	gl.bindTexture( gl.TEXTURE_2D, picture );
+	gl.texStorage2D( gl.TEXTURE_2D, 1, gl.RGBA8, 2048, 4096 );
+
+	return {
+
+		script: ( ms ) => busy( ms ),
+		buffer: ( mib ) => { gl.bindBuffer( gl.ARRAY_BUFFER, buffer ); gl.bufferData( gl.ARRAY_BUFFER, data.subarray( 0, mib << 20 ), gl.STREAM_DRAW ); },
+		texture: ( mib ) => { gl.bindTexture( gl.TEXTURE_2D, picture ); gl.texSubImage2D( gl.TEXTURE_2D, 0, 0, 0, 2048, mib * 128, gl.RGBA, gl.UNSIGNED_BYTE, data ); },
+		first: () => { gl.readPixels( 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel ); }, // a question before drawing
+		objects: ( n ) => { // three matrices, a color, a vertex array and a texture for each object, like in an engine
+
+			gl.useProgram( object );
+
+			for ( let i = 0; i < n; i ++ ) {
+
+				place( i );
+				gl.uniformMatrix4fv( a, false, matrix );
+				gl.uniformMatrix4fv( b, false, matrix );
+				gl.uniformMatrix4fv( c, false, matrix );
+				gl.uniform4f( tint, 0.5, matrix[ 12 ], matrix[ 13 ], 1 );
+				gl.bindVertexArray( vaos[ i & 1 ] );
+				gl.bindTexture( gl.TEXTURE_2D, textures[ i & 1 ] );
+				gl.drawArrays( gl.TRIANGLES, 0, 3 );
+
+			}
+
+		},
+		gpu: ( ms ) => { gl.bindVertexArray( null ); gl.useProgram( pixels ); gl.uniform1i( work, Math.max( 1, Math.round( ms * perMs ) ) ); gl.drawArrays( gl.TRIANGLES, 0, 3 ); },
+		error: () => { gl.getError(); },
+		read: () => { gl.readPixels( 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel ); }
+
+	};
+
+};
+
+const webgpu = async () => {
+
+	const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+	if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+	const device = await adapter.requestDevice(), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat(), most = 6000, step = 256;
+	device.lost.then( ( info ) => finish( { error: `The browser lost the graphics device: ${ info.message || info.reason }` } ) );
+	queue = device.queue;
+	context.configure( { device, format } );
+
+	const corner = '@builtin( vertex_index ) i: u32', full = '( vec2f( f32( i & 1 ), f32( i >> 1 ) ) * 4.0 - 1.0, 0.0, 1.0 )';
+	const module = device.createShaderModule( { code: `
+		@group( 0 ) @binding( 0 ) var<uniform> work: u32;
+		@vertex fn fullScreen( ${ corner } ) -> @builtin( position ) vec4f { return vec4f${ full }; }
+		@fragment fn heavy( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { var a = p.x * 0.01; for ( var i = 0u; i < work; i ++ ) { a = sin( a + p.y ); } return vec4f( a, 0.2, 0.3, 1.0 ); }
+		struct Object { a: mat4x4f, tint: vec4f }
+		@group( 0 ) @binding( 0 ) var<uniform> object: Object;
+		@vertex fn small( ${ corner } ) -> @builtin( position ) vec4f { return object.a * vec4f( vec2f( f32( i & 1 ), f32( i >> 1 ) ) * 0.004, 0.0, 1.0 ); }
+		@fragment fn flat() -> @location( 0 ) vec4f { return object.tint; }` } );
+	const uniform = ( size, dynamic ) => {
+
+		const layout = device.createBindGroupLayout( { entries: [ { binding: 0, visibility: 3, buffer: { type: 'uniform', hasDynamicOffset: dynamic } } ] } );
+		const buffer = device.createBuffer( { size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } );
+		return { buffer, layout: device.createPipelineLayout( { bindGroupLayouts: [ layout ] } ), group: device.createBindGroup( { layout, entries: [ { binding: 0, resource: { buffer, size: dynamic ? 80 : size } } ] } ) };
+
+	};
+
+	const work = uniform( 16, false ), objects = uniform( most * step, true ), values = new Float32Array( most * step / 4 );
+	const pipeline = ( { layout }, vertex, fragment ) => device.createRenderPipeline( { layout, vertex: { module, entryPoint: vertex }, fragment: { module, entryPoint: fragment, targets: [ { format } ] } } );
+	const heavy = pipeline( work, 'fullScreen', 'heavy' ), small = pipeline( objects, 'small', 'flat' );
+	const buffer = device.createBuffer( { size: data.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX } ), picture = device.createTexture( { size: [ 2048, 4096 ], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST } );
+	let count = 0;
+
+	return {
+
+		script: ( ms ) => busy( ms ),
+		buffer: ( mib ) => queue.writeBuffer( buffer, 0, data, 0, mib << 20 ),
+		texture: ( mib ) => queue.writeTexture( { texture: picture }, data, { bytesPerRow: 8192 }, [ 2048, mib * 128 ] ),
+		objects: ( n ) => { count = n; for ( let i = 0; i < n; i ++ ) { place( i ); values.set( matrix, i * step / 4 ); } queue.writeBuffer( objects.buffer, 0, values, 0, n * step / 4 ); },
+		gpu: ( ms ) => {
+
+			queue.writeBuffer( work.buffer, 0, new Uint32Array( [ Math.max( 1, Math.round( ms * perMs ) ) ] ) );
+			const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+			pass.setPipeline( heavy );
+			pass.setBindGroup( 0, work.group );
+			pass.draw( 3 );
+			if ( count > 0 ) pass.setPipeline( small );
+			for ( let i = 0; i < count; i ++ ) { pass.setBindGroup( 0, objects.group, [ i * step ] ); pass.draw( 3 ); }
+			count = 0;
+			pass.end();
+			queue.submit( [ encoder.finish() ] );
+
+		}
+
+	};
+
+};
+
+load = {
+	...api === 'webgpu' ? await webgpu() : webgl(),
+	later: ( ms ) => busy( ms ),
+	outside: ( ms ) => { setTimeout( () => busy( ms ), 0 ); }
+};
+
+const frame = ( mix ) => () => { for ( const [ name, run ] of Object.entries( load ) ) if ( mix[ name ] ) run( mix[ name ] ); else if ( name === 'gpu' ) run( 0 ); };
+const rest = async () => { if ( queue === null ) await wait( 150 ); else await finished( queue ); };
+const heavyFrame = ( n ) => { perMs = n / 45; frame( { gpu: 45 } )(); };
+
+await measureScreen( frame( {} ) );
+await rest();
+await play( 1500, () => heavyFrame( 1000 ) ); // the graphics chip needs some time to reach its full speed
+await rest();
+perMs = ( queue === null ? await calibrate( heavyFrame, 32, 45, 40000 ) : await calibrateQueue( queue, heavyFrame, 32, 45, 40000 ) ) / 45;
+
+const mixes = [
+
+	{ gpu: 50 }, { gpu: 50, script: 10 }, { gpu: 50, script: 30 }, { gpu: 55, script: 45 },
+	{ gpu: 50, objects: 2000 }, { gpu: 50, objects: 6000 }, { gpu: 50, objects: 4000, script: 15 }, { gpu: 50, texture: 10 }, { gpu: 50, buffer: 16 },
+	{ gpu: 50, read: 1 }, { gpu: 50, error: 1 }, { gpu: 60, script: 30, first: 1 }, { gpu: 50, outside: 20 }, { gpu: 50, later: 30 },
+	{ script: 45 }, { script: 45, gpu: 15 }, { script: 45, gpu: 32 }, { script: 45, objects: 2000 }, { script: 40, error: 1, gpu: 5 }, { later: 45, gpu: 20 }, { script: 20, outside: 25 },
+	{ buffer: 64 }, { buffer: 64, script: 15 }, { outside: 45 }, { outside: 45, gpu: 15 }, { script: 22, gpu: 22, read: 1 }, { script: 15, gpu: 30, read: 1 }, { script: 30, gpu: 12, read: 1 }
+
+].filter( ( mix ) => Object.keys( mix ).every( ( name ) => name in load ) );
+
+const causeOf = { script: 'script', later: 'script', objects: 'script', buffer: 'upload', texture: 'upload', first: 'read', error: 'read', read: 'read', gpu: 'gpu', outside: 'outside' };
+const parts = 4, part = query.has( 'part' ) ? Number( query.get( 'part' ) ) : - 1, out = [];
+
+// Graphics chips change their speed. So the mix is played again after each single load was left out, and if it runs at a different speed now,
+// the whole row is repeated.
+
+const measure = async ( load, ms = 700 ) => { await play( 250, frame( load ) ); const r = average( await play( ms, frame( load ) ) ); await rest(); return r; };
+
+const check = async ( mix ) => {
+
+	const scope = diagnose( { slow: 35 } );
+	await play( 350, frame( mix ) );
+	scope.reset();
+	await play( 1600, frame( mix ) );
+	const r = scope.report(), text = scope.text(), ms = average( scope.frames().map( ( f ) => f.ms ) );
+	scope.stop();
+	await rest();
+
+	const said = saidBy( r ), real = {}, whole = [ ms ];
+
+	for ( const cause of new Set( Object.keys( mix ).map( ( name ) => causeOf[ name ] ) ) ) {
+
+		const without = await measure( Object.fromEntries( Object.entries( mix ).filter( ( [ name ] ) => causeOf[ name ] !== cause ) ) );
+		whole.push( await measure( mix, 500 ) );
+		real[ cause ] = ( whole.at( - 2 ) + whole.at( - 1 ) ) / 2 - without;
+
+	}
+
+	// No frame is shorter than the screen allows. And while the page works, it cannot see how long the GPU needs.
+
+	const least = Math.max( screenMs, Math.min( mix.gpu || 0, ms ) ), limit = Math.max( 0.15 * ms, screenMs ), best = Object.keys( real ).reduce( ( x, y ) => real[ y ] > real[ x ] ? y : x );
+	const named = r.late ? r.main === 'gpu' : r.main === null ? real[ best ] <= limit : r.main in real && ( real[ r.main ] >= real[ best ] - limit || said[ best ] >= said[ r.main ] - 0.1 * ms );
+	const wrong = r.late ? [] : Object.keys( real ).filter( ( cause ) => Math.abs( Math.min( said[ cause ] || 0, ms - ( cause === 'gpu' ? screenMs : least ) ) - Math.max( 0, real[ cause ] ) ) > limit );
+	const row = Object.fromEntries( Object.keys( real ).map( ( cause ) => [ cause, [ said[ cause ] || 0, real[ cause ] ].map( ( x ) => + x.toFixed( 1 ) ) ] ) );
+
+	return { name: JSON.stringify( mix ).replace( /["{}]/g, '' ), ok: named && wrong.length === 0, top: r.main, share: + ( ( said[ r.main ] || 0 ) / ms ).toFixed( 2 ), named, wrong, late: r.late, lagMs: r.gpuLagMs, gpuFps: r.gpuFps,
+		frameMs: + ms.toFixed( 1 ), saidAndReal: row, best, steady: Math.max( ...whole ) < 1.2 * Math.min( ...whole ), whole: whole.map( ( x ) => + x.toFixed( 1 ) ), text };
+
+};
+
+for ( const [ i, mix ] of mixes.entries() ) {
+
+	if ( part >= 0 && i % parts !== part ) continue;
+	let row = await check( mix );
+	if ( row.ok === false && row.steady === false ) row = { again: true, ...await check( mix ) };
+	out.push( row );
+
+}
+
+await finish( { api, out } );
+
+</script>

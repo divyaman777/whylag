@@ -1,27 +1,59 @@
 // A browser without a screen for the unit tests. Time passes only when a test says so, and the fake keeps its own exact books about where
 // every millisecond went (`truth`). So the answers of the library can be checked against the truth, not against a measurement.
+//
+// It behaves like the real ones where this matters, each of these was measured in Chrome, Firefox and Safari:
+//   ahead     pictures that may wait for the GPU before the browser holds back the next frame
+//   commands  draw calls that may wait for the GPU before the browser stops the page inside a call, until only one older picture is left (only
+//             Chrome does that)
+//   like      'chrome', 'firefox' or 'safari': the name of the browser, and how the page hears that the GPU has finished. Chrome and Safari: a
+//             fence may be asked once, then again after a task that waits behind the timers (Chrome, see webgl_sync.cc) or behind the messages
+//             (Safari). Firefox: the news is a task of its own. In WebGPU, the news needs two tasks one after the other in Chrome, one in the
+//             others. In WebGL, the graphics process copies new data once more, but not in Chrome. In Firefox it builds shaders one after the
+//             other with drawing, also those the page does not wait for. In Safari, a page that has used WebGPU stands still after the frame
+//             function until the graphics process has worked off everything.
+//   first     timers and messages wait in two queues, and each keeps its order. If both have something to do: 'order' takes what came first,
+//             'timer' or 'message' prefers one of them (Chrome holds timers back for a moment when a key was pressed)
+//   sleepy    WebGPU tells only with the next submit(), or 100 ms late, that the GPU has finished (Firefox before version 164)
+//   clock     steps of the clock, for browsers that protect against tracking
+//   silent    while the graphics process builds shaders or copies data, it cannot tell either that older pictures are finished (Chrome)
+//   nested    timers that were started by timers wait for up to so many milliseconds (Safari in low power mode)
+//   stuck     the news about every so many pictures comes only when the next one is finished too, if there is one (WebGPU in Chrome on a Mac:
+//             its graphics process sleeps while it waits to show the page, see CALayerTreeCoordinator::ApplyBackpressure)
+//   lead      the graphics process may be only so many milliseconds ahead of the GPU. Every question to it waits then, also a harmless one
+//   eager     if the next frame is late already, it comes before everything that was ordered after the last frame function (Chrome with a busy
+//             page)
+//
+// The graphics process and the GPU work side by side. The first one builds shaders and, in WebGPU, copies new data, while the GPU draws older
+// pictures. The GPU copies new data once more itself, between its other work.
 
 const flush = () => new Promise( setImmediate.bind( globalThis ) ); // runs all microtasks, also those that queue new ones
 
-export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1 } = {} ) {
+export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, lead = Infinity, clock = 0, nested = 0, silent = like === 'chrome' } = {} ) {
 
 	const b = {
 		time: 1000, gpuFree: 0, refresh, truth: { shader: 0, read: 0, upload: 0, script: 0, gpu: 0, idle: 0, outside: 0 },
-		cost: { command: 0, vertex: 0, pixels: 0, build: 0, mib: 0 }, // milliseconds per draw call, per vertex, per draw that fills the screen, per shader, per MiB
-		errors: [], calls: []
+		cost: { command: 0, vertex: 0, pixels: 0, build: 0, mib: 0, mibGpu: 0, mibAgain: 0, again: 0, trip: 0 }, // milliseconds per draw call, per vertex, per draw that fills the screen, per shader, per MiB for the page, for the GPU and for the graphics process (WebGPU; in WebGL: `again` times as long as the page), per question
+		errors: [], calls: [], shown: 0 // shown: how many pictures the player has seen
 	};
 
-	let where = 'outside', timers = [], frames = new Map(), ids = 0, lastFrame = 0, ends = [], drew = false;
+	let where = 'outside', submitted = false, tasks = [], frames = new Map(), ids = 0, lastFrame = 0, ends = [], drew = false, queued = 0, border = 0, prepared = 0, preparing = 0, level = 0, pictures = [], answers = 0; // level: how many timers have started each other. prepared: when the graphics process has copied and built everything
+
+	const post = ( kind, time, callback, ...args ) => { const task = { kind, id: ++ ids, time, callback, args, queue: kind === 'timer' || ( kind === 'news' && like === 'chrome' ) ? 'timer' : 'message' }; tasks.push( task ); return task; };
+	const pick = () => ( first !== 'order' && tasks.find( ( t ) => t.time <= b.time && t.queue === first ) ) || tasks[ 0 ];
+	const told = ( time ) => silent && prepared > b.time && prepared - time < preparing ? Math.max( time, prepared ) : time; // when the page can hear of something that is finished at this time
+	const allow = ( sync ) => post( 'news', b.time, () => { sync.may = true; } );
 
 	/** The page works for this long. */
 	b.busy = ( ms, part = where ) => { b.time += ms; b.truth[ part ] += ms; };
-	const gpu = ( ms ) => { b.gpuFree = Math.max( b.gpuFree, b.time ) + ms; };
+	const gpu = ( ms ) => { b.gpuFree = Math.max( b.gpuFree, prepared, b.time ) + ms; };
+	const copyAgain = ( bytes ) => { prepare( b.cost.mibAgain * bytes / 1048576 ); gpu( b.cost.mibGpu * bytes / 1048576 ); };
+	const prepare = ( ms ) => { if ( prepared <= b.time ) preparing = 0; preparing += ms; return prepared = Math.max( prepared, b.time ) + ms; }; // preparing: how long the graphics process is at it without a pause
 	const waitUntil = ( time, part ) => { if ( time > b.time ) b.busy( time - b.time, part ); };
 
 	const jump = ( time ) => {
 
 		if ( time <= b.time ) return;
-		const working = Math.min( time, Math.max( b.gpuFree, b.time ) ) - b.time;
+		const working = Math.min( time, Math.max( b.gpuFree, prepared, b.time ) ) - b.time;
 		b.truth.gpu += working;
 		b.truth.idle += time - b.time - working;
 		b.time = time;
@@ -41,27 +73,38 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	b.run = async ( ms ) => {
 
 		const end = b.time + ms;
+		let waited = false;
 
 		for ( ;; ) {
 
-			timers.sort( ( x, y ) => x.time - y.time || x.id - y.id );
-			const timer = timers.length > 0 ? timers[ 0 ].time : Infinity;
+			tasks.sort( ( x, y ) => x.time - y.time || x.id - y.id );
+			const task = tasks[ 0 ]?.time ?? Infinity;
 			const gate = ends.length > ahead ? ends[ ends.length - 1 - ahead ] : 0; // too many pictures are still waiting for the GPU
 			const frame = frames.size > 0 ? Math.max( lastFrame + b.refresh, gate ) : Infinity;
-			const event = Math.max( b.time, Math.min( timer, frame ) );
+			const event = Math.max( b.time, Math.min( task, frame ) );
 			if ( event > end ) { jump( end ); return; }
 			jump( event );
 
-			if ( frame <= timer ) {
+			if ( frame <= event && ( task > event || waited || ( eager && tasks.every( ( t ) => t.id > border || t.time > b.time ) ) ) ) { // short tasks come first, but not for ever
 
-				const list = [ ...frames ];
+				waited = false;
+				const list = [ ...frames ], stamp = b.time - b.time % 1; // the same for all of them
 				lastFrame = b.time;
-				drew = false;
 				frames = new Map( list );
-				for ( const [ id, callback ] of list ) if ( frames.delete( id ) ) await call( 'script', callback, b.time - b.time % 1 );
-				if ( drew ) { ends.push( b.gpuFree ); if ( ends.length > 10 ) ends.shift(); }
+				for ( const [ id, callback ] of list ) if ( frames.delete( id ) ) await call( 'script', callback, stamp );
+				if ( submitted && like === 'safari' ) waitUntil( prepared, 'gpu' );
+				submitted = false;
+				if ( drew ) { drew = false; b.shown ++; ends.push( b.gpuFree ); if ( ends.length > 10 ) ends.shift(); } // also what was drawn before this refresh. Only the last picture is seen
+				border = ids;
 
-			} else await call( 'outside', timers.shift().callback );
+			} else {
+
+				const next = pick();
+				tasks.splice( tasks.indexOf( next ), 1 );
+				waited = frame <= b.time && ( tasks[ 0 ]?.time ?? Infinity ) > b.time;
+				await call( 'outside', next.callback, ...next.args );
+
+			}
 
 		}
 
@@ -74,33 +117,46 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	class Context {
 
-		constructor() { this.lost = false; this.scissored = false; this.on = false; this.box = [ 0, 0, 1280, 720 ]; this.drawingBufferWidth = 1280; this.drawingBufferHeight = 720; }
+		constructor() { this.lost = false; this.losses = 0; this.error = 0; this.scissored = false; this.on = false; this.box = [ 0, 0, 1280, 720 ]; this.drawingBufferWidth = 1280; this.drawingBufferHeight = 720; }
 		isContextLost() { return this.lost; }
+		lose() { this.lost = true; this.losses ++; } // everything that was created before is gone for ever, also when the context comes back
+		restore() { this.lost = false; }
 		flush() {}
 		getExtension( name ) { return name === 'WEBGL_multi_draw' ? multiDraw : null; }
-		getParameter( name ) { b.calls.push( [ 'getParameter', name ] ); return name === this.RENDERER ? 'Fake GPU 1' : name === 0x0C10 ? new Int32Array( this.box ) : null; }
+		getParameter( name ) { b.calls.push( [ 'getParameter', name ] ); waitUntil( b.gpuFree - lead, 'read' ); return name === this.RENDERER ? 'Fake GPU 1' : name === 0x0C10 ? new Int32Array( this.box ) : name === 0x0C11 ? this.on : null; }
 		isEnabled( name ) { return name === 0x0C11 ? this.on : false; }
 		enable( name ) { if ( name === 0x0C11 ) this.on = true; }
 		disable( name ) { if ( name === 0x0C11 ) this.on = false; }
 		scissor( ...box ) { this.box = box; }
-		work( vertices ) { drew = true; b.calls.push( [ 'draw', vertices ] ); gpu( b.cost.command + b.cost.vertex * vertices + ( this.on && this.box[ 2 ] * this.box[ 3 ] <= 1 ? 0 : b.cost.pixels ) ); }
+		work( vertices, copies = 1 ) {
+
+			drew = true;
+			if ( b.calls.length < 1000 ) b.calls.push( [ 'draw', vertices, copies, this.on ? this.box : null ] );
+			if ( ++ queued > commands ) { waitUntil( ends.at( - 2 ) ?? 0, 'gpu' ); queued = 1; }
+			gpu( b.cost.command + b.cost.vertex * vertices + ( this.on && this.box[ 2 ] * this.box[ 3 ] <= 1 ? 0 : b.cost.pixels ) );
+
+		}
+
 		clear() { drew = true; }
 		drawArrays( mode, first, count ) { this.work( count ); }
 		drawElements( mode, count, type, offset ) { this.work( count ); } // eslint-disable-line no-unused-vars
-		drawArraysInstanced( mode, first, count, copies ) { this.work( count * copies ); }
-		drawElementsInstanced( mode, count, type, offset, copies ) { this.work( count * copies ); }
+		drawArraysInstanced( mode, first, count, copies ) { this.work( count * copies, copies ); }
+		drawElementsInstanced( mode, count, type, offset, copies ) { this.work( count * copies, copies ); }
 		createProgram() { return { ready: 0 }; }
 		createShader() { return {}; }
 		shaderSource() {}
 		compileShader() {}
 		attachShader() {}
 		deleteProgram() {}
-		linkProgram( program ) { program.ready = Math.max( b.gpuFree, b.time ) + b.cost.build; b.gpuFree = program.ready; } // the browser builds and draws in one thread
+		linkProgram( program ) { program.ready = prepare( b.cost.build ); }
 		getProgramParameter( program, name ) { if ( name === 0x91B1 ) return program.ready <= b.time; waitUntil( program.ready, 'shader' ); return true; }
 		useProgram( program ) { if ( program ) waitUntil( program.ready, 'shader' ); }
-		readPixels() { waitUntil( b.gpuFree, 'read' ); }
-		bufferData( target, data ) { b.busy( b.cost.mib * data.byteLength / 1048576, 'upload' ); }
-		bufferSubData( target, offset, data, from = 0, length = 0 ) { b.busy( b.cost.mib * ( length || data.byteLength - from ) / 1048576, 'upload' ); }
+		readPixels() { waitUntil( Math.max( b.gpuFree, prepared ), 'read' ); b.busy( b.cost.trip, 'read' ); }
+		getError() { this.readPixels(); const { error } = this; this.error = 0; return error; }
+		getBufferSubData() { this.readPixels(); }
+		send( bytes ) { const ms = b.cost.mib * bytes / 1048576; b.busy( ms, 'upload' ); if ( like !== 'chrome' ) prepare( b.cost.again * ms ); gpu( b.cost.mibGpu * bytes / 1048576 ); }
+		bufferData( target, data ) { this.send( data.byteLength ); }
+		bufferSubData( target, offset, data, from = 0, length = 0 ) { this.send( length || data.byteLength - from ); }
 		beginTransformFeedback() {}
 		endTransformFeedback() {}
 
@@ -112,28 +168,148 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	Object.assign( Context2.prototype, {
 		...Object.fromEntries( Object.getOwnPropertyNames( Context.prototype ).filter( ( name ) => name !== 'constructor' ).map( ( name ) => [ name, Context.prototype[ name ] ] ) ),
-		fenceSync() { return this.lost ? null : { time: b.gpuFree }; },
-		deleteSync( sync ) { sync.deleted = true; },
-		getSyncParameter( sync ) { if ( sync.deleted ) throw new Error( 'deleted' ); return b.time >= sync.time ? this.SIGNALED : 0; }
+		fenceSync() {
+
+			// Also while the context is lost. In Chrome and Firefox, such a fence is never valid. In Safari it looks valid when the context is back.
+
+			const sync = { losses: this.lost && like !== 'safari' ? null : this.losses, broken: this.lost, time: Math.max( b.gpuFree, prepared ), reached: false, may: false, deleted: false };
+			if ( like === 'firefox' ) post( 'news', Math.max( b.time, sync.time ), () => { sync.reached = true; } ); else allow( sync );
+			return sync;
+
+		},
+		isSync( sync ) { return this.lost === false && sync.deleted === false && sync.losses === this.losses; },
+		deleteSync( sync ) { if ( sync.losses !== this.losses ) this.error = 0x0502; sync.deleted = true; },
+		getSyncParameter( sync ) {
+
+			if ( this.lost ) return null;
+			if ( sync.losses !== this.losses ) { this.error = 0x0502; return null; }
+			if ( sync.broken ) { this.error = 0x0501; return 0; }
+
+			if ( sync.deleted ) throw new Error( 'deleted' );
+			if ( sync.may && sync.reached === false ) { sync.may = false; if ( b.time >= told( sync.time ) ) sync.reached = true; else allow( sync ); }
+			return sync.reached ? this.SIGNALED : 0;
+
+		}
 	} );
 
-	const multiDraw = Object.create( { multiDrawElementsWEBGL( mode, counts, from, type, offsets, offsetsFrom, number ) { for ( let i = 0; i < number; i ++ ) b.context.work( counts[ from + i ] ); } } );
+	// WebGPU
+
+	class GPUQueue {
+
+		submit( list ) {
+
+			if ( list.length > 0 ) { drew = submitted = true; gpu( list[ 0 ].ms ?? b.cost.pixels ); pictures.push( b.gpuFree ); } // a test that does not care about passes submits [ {} ]
+			if ( sleepy ) for ( const task of tasks ) if ( task.done <= b.time ) task.time = Math.min( task.time, b.time + 1 );
+
+		}
+		writeBuffer( buffer, offset, data, from = 0, length = data.byteLength - from ) { b.busy( b.cost.mib * length / 1048576, 'upload' ); copyAgain( length ); }
+		onSubmittedWorkDone() {
+
+			return new Promise( ( resolve ) => {
+
+				if ( b.device.gone ) return; // Safari never answers then
+				const done = Math.max( b.gpuFree, prepared, b.time );
+				const tell = () => { if ( like === 'chrome' ) post( 'news', told( done ), resolve ).device = b.device; else resolve(); };
+				const later = () => { while ( pictures[ 0 ] <= b.time ) pictures.shift(); post( 'news', pictures[ 0 ] ?? b.time, tell ).device = b.device; };
+				post( 'news', done + ( sleepy ? 100 : 0 ), stuck > 0 && ++ answers % stuck === 0 ? later : tell ).device = b.device;
+				if ( sleepy ) tasks.at( - 1 ).done = done;
+
+			} );
+
+		}
+
+	}
+
+	class GPUBuffer {
+
+		constructor( { size, usage } ) { this.size = size; this.usage = usage; }
+		getMappedRange( offset = 0, size = this.size - offset ) { return new ArrayBuffer( size ); }
+		unmap() { b.busy( b.cost.mib * this.size / 1048576, 'upload' ); copyAgain( this.size ); }
+
+	}
+
+	class GPURenderPassEncoder {
+
+		constructor( encoder ) { this.encoder = encoder; this.box = null; }
+		setScissorRect( ...box ) { this.box = box; }
+		draw( vertices, copies = 1 ) {
+
+			if ( b.calls.length < 1000 ) b.calls.push( [ 'draw', vertices, copies, this.box ] );
+			this.encoder.ms += b.cost.command + b.cost.vertex * vertices * copies + ( this.box !== null && this.box[ 2 ] * this.box[ 3 ] <= 1 ? 0 : b.cost.pixels );
+
+		}
+		drawIndexed( indices, copies = 1 ) { this.draw( indices, copies ); }
+		end() {}
+
+	}
+
+	class GPUCommandEncoder {
+
+		constructor() { this.ms = 0; }
+		beginRenderPass() { return new GPURenderPassEncoder( this ); }
+		finish() { return { ms: this.ms }; }
+
+	}
+
+	class GPUDevice {
+
+		constructor() { this.queue = new GPUQueue(); this.gone = false; this.lost = new Promise( ( resolve ) => { this.lose = () => { this.gone = true; tasks = tasks.filter( ( t ) => t.device !== this ); resolve( { reason: 'unknown' } ); }; } ); }
+		createCommandEncoder() { return new GPUCommandEncoder(); }
+		createRenderPipeline() { prepare( b.cost.build ); return {}; }
+		createRenderPipelineAsync() { const ready = like === 'firefox' ? prepare( b.cost.build ) : b.time + b.cost.build; return new Promise( ( resolve ) => post( 'news', ready, resolve, {} ) ); }
+		createShaderModule() { return {}; }
+		createBuffer( descriptor ) { return new GPUBuffer( descriptor ); }
+
+	}
+
+	// A 2D canvas. Reading its pixels waits for the GPU only if a 3D picture was drawn into it. Anything else takes as long as `b.cost.decode` says.
+
+	class CanvasRenderingContext2D {
+
+		drawImage( source ) { if ( source === b.context.canvas ) this.has3D = true; }
+		getImageData() { if ( this.has3D ) b.context.readPixels(); b.busy( b.cost.decode || 0, 'read' ); return {}; }
+
+	}
+
+	class HTMLCanvasElement { getContext() { return b.context; } }
+
+	const multiDraw = Object.create( {
+		multiDrawElementsWEBGL( mode, counts, from, type, offsets, offsetsFrom, number ) { for ( let i = 0; i < number; i ++ ) b.context.work( counts[ from + i ] ); },
+		multiDrawArraysInstancedWEBGL( mode, firsts, firstsFrom, counts, from, copies, copiesFrom, number ) { for ( let i = 0; i < number; i ++ ) b.context.work( counts[ from + i ] * copies[ copiesFrom + i ], copies[ copiesFrom + i ] ); }
+	} );
+
+	// A page may call these with or without `window.` in front, but not as functions of something else.
+
+	const ofWindow = ( owner ) => { if ( owner !== undefined && owner !== globalThis ) throw new TypeError( 'Illegal invocation' ); };
 
 	const globals = {
-		performance: { now: () => b.time },
-		requestAnimationFrame( callback ) { if ( typeof callback !== 'function' ) throw new TypeError( 'not a function' ); frames.set( ++ ids, callback ); return ids; },
+		performance: { now: () => clock > 0 ? Math.floor( ( b.time += 0.01 ) / clock ) * clock : b.time += 1e-6 }, // looking at the clock takes a moment
+		requestAnimationFrame( callback ) { ofWindow( this ); if ( typeof callback !== 'function' ) throw new TypeError( 'not a function' ); frames.set( ++ ids, callback ); return ids; },
 		cancelAnimationFrame( id ) { frames.delete( id ); },
-		setTimeout( callback, ms = 0 ) { timers.push( { id: ++ ids, time: b.time + ms, callback } ); return ids; },
-		clearTimeout( id ) { timers = timers.filter( ( t ) => t.id !== id ); },
+		setTimeout( callback, ms = 0, ...args ) {
+
+			const own = level + 1, late = nested > 0 && own > 5 ? nested - ( b.time + ms ) % nested : 0;
+			return post( 'timer', b.time + ms + late, () => { level = own; try { callback( ...args ); } finally { level = 0; } } ).id;
+
+		},
+		MessageChannel: class { constructor() { this.port1 = { onmessage: null, close: () => { this.port1.onmessage = null; } }; this.port2 = { postMessage: ( data ) => post( 'message', b.time, () => this.port1.onmessage?.( { data } ) ) }; } },
+		queueMicrotask( callback ) { Promise.resolve().then( callback ).catch( ( error ) => b.errors.push( error ) ); },
+		clearTimeout( id ) { tasks = tasks.filter( ( t ) => t.id !== id ); },
+		confirm() { ofWindow( this ); b.busy( 4000 ); return true; },
+		createImageBitmap( source ) { ofWindow( this ); if ( source === b.context.canvas ) b.context.readPixels(); return Promise.resolve( {} ); },
 		document: worker ? undefined : page,
 		WebGLRenderingContext: Context,
-		WebGL2RenderingContext: webgl1 ? undefined : Context2
+		WebGL2RenderingContext: webgl1 ? undefined : Context2,
+		GPUDevice, GPUQueue, GPUBuffer, GPUCommandEncoder, GPURenderPassEncoder, CanvasRenderingContext2D, HTMLCanvasElement,
+		navigator: { userAgent: { chrome: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36', firefox: `Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/${ sleepy ? 161 : 165 }.0`, safari: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15' }[ sleepy ? 'firefox' : like ] }
 	};
 
 	const before = Object.fromEntries( Object.keys( globals ).map( ( name ) => [ name, Object.getOwnPropertyDescriptor( globalThis, name ) ] ) );
 	for ( const [ name, value ] of Object.entries( globals ) ) Object.defineProperty( globalThis, name, { value, configurable: true, writable: true } );
 
 	b.context = webgl1 ? new Context() : new Context2();
+	b.context.canvas = new HTMLCanvasElement();
+	b.device = new GPUDevice();
 	b.native = globals;
 	b.close = () => { for ( const [ name, descriptor ] of Object.entries( before ) ) if ( descriptor ) Object.defineProperty( globalThis, name, descriptor ); else delete globalThis[ name ]; };
 

@@ -10,7 +10,7 @@ const PACKED = { 0x8033: 2, 0x8034: 2, 0x8363: 2, 0x8368: 4, 0x8C3B: 4, 0x8C3E: 
 const pixelBytes = ( format, type ) => PACKED[ type ] || ( COMPONENTS[ format ] || 4 ) * ( TYPES[ type ] || 1 );
 
 /** `offset` and `length` count elements of the array. A length of 0 or none means everything behind the offset. */
-const arrayBytes = ( data, offset = 0, length = 0 ) => {
+export const arrayBytes = ( data, offset = 0, length = 0 ) => {
 
 	if ( ! data || ! ( data.byteLength > 0 ) ) return 0; // nothing, or a place in a buffer that is on the GPU already
 	const unit = data.BYTES_PER_ELEMENT || 1, left = Math.max( 0, data.byteLength - offset * unit );

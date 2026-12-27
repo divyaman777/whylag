@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: what the recorder costs</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// Plays a scene with many objects, by turns without and with the recorder, and compares how long the page works on a frame. An engine makes
+// about ten calls per object, here it is the same. ?objects=5000. The window has to be visible.
+
+import { diagnose } from '../src/diagnose.js';
+import { createProgram, finish, measureScreen, middle, query, wait } from './lib.js';
+
+const gl = document.getElementById( 'canvas' ).getContext( 'webgl2', { antialias: false } ), objects = Number( query.get( 'objects' ) || 5000 ), rounds = 8;
+const program = createProgram( gl, 'uniform mat4 a, b, c; void main() { gl_Position = a * b * c * vec4( vec2( gl_VertexID & 1, gl_VertexID >> 1 ) * 0.004, 0.0, 1.0 ); }', 'uniform vec4 tint; void main() { color = tint; }' );
+const [ a, b, c, tint ] = [ 'a', 'b', 'c', 'tint' ].map( ( name ) => gl.getUniformLocation( program, name ) );
+const vaos = [ gl.createVertexArray(), gl.createVertexArray() ], textures = [ gl.createTexture(), gl.createTexture() ], matrix = new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ] );
+for ( const texture of textures ) { gl.bindTexture( gl.TEXTURE_2D, texture ); gl.texStorage2D( gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4 ); }
+
+const draw = () => {
+
+	gl.clear( gl.COLOR_BUFFER_BIT );
+	gl.useProgram( program );
+
+	for ( let i = 0; i < objects; i ++ ) {
+
+		matrix[ 12 ] = ( i % 200 ) / 100 - 1;
+		matrix[ 13 ] = ( i / 200 | 0 ) / 100 - 1;
+		gl.uniformMatrix4fv( a, false, matrix );
+		gl.uniformMatrix4fv( b, false, matrix );
+		gl.uniformMatrix4fv( c, false, matrix );
+		gl.uniform4f( tint, 0.5, matrix[ 12 ], matrix[ 13 ], 1 );
+		gl.bindVertexArray( vaos[ i & 1 ] );
+		gl.bindTexture( gl.TEXTURE_2D, textures[ i & 1 ] );
+		gl.drawArrays( gl.TRIANGLES, 0, 3 );
+
+	}
+
+};
+
+// The browser's own functions, so that both rounds are measured in the same way
+
+const raf = requestAnimationFrame.bind( window );
+
+const round = ( ms ) => new Promise( ( resolve ) => {
+
+	const start = performance.now(), work = [];
+	let frames = 0;
+
+	const loop = () => {
+
+		const t = performance.now();
+		draw();
+		work.push( performance.now() - t );
+		frames ++;
+		if ( performance.now() - start < ms ) requestAnimationFrame( loop ); else resolve( { work: middle( work ), frameMs: ( performance.now() - start ) / frames } );
+
+	};
+
+	raf( () => requestAnimationFrame( loop ) );
+
+} );
+
+await measureScreen( draw );
+await round( 1500 ); // the browser has to compile its own JavaScript first
+const without = [], withIt = [];
+
+for ( let i = 0; i < rounds; i ++ ) for ( const on of i % 2 ? [ true, false ] : [ false, true ] ) {
+
+	const scope = on ? diagnose() : null;
+	await round( 300 );
+	( on ? withIt : without ).push( await round( 1200 ) );
+	scope?.stop();
+	await wait( 50 );
+
+}
+
+const get = ( list, name ) => middle( list.map( ( x ) => x[ name ] ) ), extra = get( withIt, 'work' ) - get( without, 'work' );
+const range = ( list, name ) => [ Math.min( ...list.map( ( x ) => x[ name ] ) ), Math.max( ...list.map( ( x ) => x[ name ] ) ) ].map( ( x ) => + x.toFixed( 2 ) );
+
+await finish( { out: [ {
+	name: `${ objects } objects`, ok: extra < 0.1 * get( without, 'work' ) + 1, top: `${ extra.toFixed( 2 ) } ms per frame`, share: 0, microsecondsPerObject: + ( 1000 * extra / objects ).toFixed( 3 ),
+	workMs: { without: + get( without, 'work' ).toFixed( 2 ), with: + get( withIt, 'work' ).toFixed( 2 ) }, frameMs: { without: + get( without, 'frameMs' ).toFixed( 2 ), with: + get( withIt, 'frameMs' ).toFixed( 2 ) },
+	ranges: { without: range( without, 'work' ), with: range( withIt, 'work' ) }
+} ] } );
+</script>

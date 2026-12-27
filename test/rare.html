@@ -1,0 +1,140 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: rare work</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// A game that runs well, or that is limited by the GPU, and now and then something takes long: new data, a new shader, a question, slow code.
+// diagnose() has to name it, and to say about right how much shorter the slow frames would be without it.
+// ?api=webgpu uses WebGPU, ?gpu=low-power or ?gpu=high-performance chooses the graphics chip, ?in=timer does the rare work in a timer and not
+// in the frame function. The window has to be visible.
+
+import { diagnose } from '../src/diagnose.js';
+import { average, busy, calibrate, calibrateQueue, createProgram, finish, finished, FULL_SCREEN, gainWithout, measureScreen, newShader, play, query, skip, wait } from './lib.js';
+
+const canvas = document.getElementById( 'canvas' ), data = new Uint8Array( 128 << 20 ).fill( 3 ), inTimer = query.get( 'in' ) === 'timer';
+const EVERY = 400; // milliseconds
+let draw, queue = null, rare;
+
+if ( query.get( 'api' ) === 'webgpu' ) {
+
+	const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+	if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+	const device = await adapter.requestDevice(), context = canvas.getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat();
+	device.lost.then( ( info ) => finish( { error: `The browser lost the graphics device: ${ info.message || info.reason }` } ) );
+	queue = device.queue;
+	context.configure( { device, format } );
+
+	const vertex = '@vertex fn vertex( @builtin( vertex_index ) i: u32 ) -> @builtin( position ) vec4f { return vec4f( vec2f( f32( i & 1 ), f32( i >> 1 ) ) * 4.0 - 1.0, 0.0, 1.0 ); }\n';
+	const pipelineOf = ( fragment ) => { const module = device.createShaderModule( { code: vertex + fragment } ); return device.createRenderPipeline( { layout: 'auto', vertex: { module }, fragment: { module, targets: [ { format } ] } } ); };
+	const heavy = pipelineOf( '@group( 0 ) @binding( 0 ) var<uniform> work: u32;\n@fragment fn fragment( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { var a = p.x * 0.01; for ( var i = 0u; i < work; i ++ ) { a = sin( a + p.y ); } return vec4f( a, 0.2, 0.3, 1.0 ); }' );
+	const work = device.createBuffer( { size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } ), group = device.createBindGroup( { layout: heavy.getBindGroupLayout( 0 ), entries: [ { binding: 0, resource: { buffer: work } } ] } );
+	const target = device.createBuffer( { size: data.length, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX } ), picture = device.createTexture( { size: [ 4096, 8192 ], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST } );
+	let next = null; // a new pipeline has to be used, or nobody waits for it
+
+	draw = ( n ) => {
+
+		queue.writeBuffer( work, 0, new Uint32Array( [ n ] ) );
+		const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+		pass.setPipeline( heavy );
+		pass.setBindGroup( 0, group );
+		pass.draw( 3 );
+		if ( next !== null ) { pass.setPipeline( next ); pass.draw( 3 ); next = null; }
+		pass.end();
+		queue.submit( [ encoder.finish() ] );
+
+	};
+
+	rare = {
+		'slow code': [ [ inTimer ? 'outside' : 'script' ], () => busy( 90 ) ],
+		'new data': [ [ 'upload' ], () => queue.writeBuffer( target, 0, data ) ],
+		'a new picture': [ [ 'upload' ], () => queue.writeTexture( { texture: picture }, data, { bytesPerRow: 16384 }, [ 4096, 8192 ] ) ],
+		'mapped memory': [ [ 'upload' ], () => {
+
+			const from = device.createBuffer( { size: data.length, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true } ), encoder = device.createCommandEncoder();
+			new Uint8Array( from.getMappedRange() ).set( data );
+			from.unmap();
+			encoder.copyBufferToBuffer( from, 0, target, 0, data.length );
+			queue.submit( [ encoder.finish() ] );
+			from.destroy();
+
+		} ],
+		'a new shader': [ [ 'building', 'pipeline' ], () => { next = pipelineOf( `@fragment fn fragment( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f {\n${ newShader( 'var', 'p' ) }return v; }` ); } ]
+	};
+
+} else {
+
+	const gl = canvas.getContext( 'webgl2', { antialias: false } ), pixels = new Uint8Array( 1280 * 720 * 4 ), buffer = gl.createBuffer(), picture = gl.createTexture();
+	const heavy = createProgram( gl, FULL_SCREEN, 'uniform int work; void main() { float a = gl_FragCoord.x * 0.01; for ( int i = 0; i < work; i ++ ) a = sin( a + gl_FragCoord.y ); color = vec4( a, 0.2, 0.3, 1.0 ); }' ), work = gl.getUniformLocation( heavy, 'work' );
+	gl.bindTexture( gl.TEXTURE_2D, picture );
+	gl.texStorage2D( gl.TEXTURE_2D, 1, gl.RGBA8, 4096, 4096 );
+	draw = ( n ) => { gl.useProgram( heavy ); gl.uniform1i( work, n ); gl.drawArrays( gl.TRIANGLES, 0, 3 ); };
+	const build = () => createProgram( gl, FULL_SCREEN, `void main() { ${ newShader( 'vec4', 'gl_FragCoord' ) } color = v; }` );
+
+	rare = {
+		'slow code': [ [ inTimer ? 'outside' : 'script' ], () => busy( 90 ) ],
+		'new data': [ [ 'upload' ], () => { gl.bindBuffer( gl.ARRAY_BUFFER, buffer ); gl.bufferData( gl.ARRAY_BUFFER, data, gl.STATIC_DRAW ); } ],
+		'a new picture': [ [ 'upload' ], () => { for ( let i = 0; i < 2; i ++ ) gl.texSubImage2D( gl.TEXTURE_2D, 0, 0, 0, 4096, 4096, gl.RGBA, gl.UNSIGNED_BYTE, data ); } ],
+		'a question': [ [ 'read' ], () => { for ( let i = 0; i < 12; i ++ ) gl.readPixels( 0, 0, 1280, 720, gl.RGBA, gl.UNSIGNED_BYTE, pixels ); } ],
+		'a new shader, asked at once': [ [ 'shader' ], () => { const p = build(); gl.getProgramParameter( p, gl.LINK_STATUS ); gl.deleteProgram( p ); } ],
+		'a new shader, used later': [ [ 'building', 'shader' ], () => { const p = build(); setTimeout( () => { gl.useProgram( p ); gl.drawArrays( gl.TRIANGLES, 0, 3 ); gl.deleteProgram( p ); }, 150 ); } ]
+	};
+
+}
+
+await measureScreen( () => draw( 1 ) );
+const load = queue === null ? await calibrate( draw, 32, 45, 40000 ) : await calibrateQueue( queue, draw, 32, 45, 40000 );
+const rest = async () => { if ( queue === null ) await wait( 200 ); else await finished( queue ); };
+const scope = diagnose(), out = [], calm = {}, light = {};
+
+for ( const gpuMs of [ 3, 20 ] ) {
+
+	const n = Math.max( 1, Math.round( load * gpuMs / 45 ) );
+
+	// The same without any of these problems. Some frames are longer than others here as well.
+
+	await play( 300, () => draw( n ) );
+	calm[ gpuMs ] = await play( 3000, () => draw( n ) );
+	await rest();
+
+	for ( const [ name, [ causes, job ] ] of Object.entries( rare ) ) {
+
+		let last = performance.now();
+
+		const frame = () => {
+
+			if ( performance.now() - last > EVERY ) { last = performance.now(); if ( inTimer ) setTimeout( job, 0 ); else job(); }
+			draw( n );
+
+		};
+
+		await play( 700, frame );
+		scope.reset();
+		const times = await play( 2600, frame ), r = scope.report(), top = r.causes[ 0 ], slow = times.filter( ( ms ) => ms > 50 ).length;
+		await rest();
+		if ( gpuMs === 3 ) light[ name ] = times;
+
+		// How much shorter the slow frames are without the problem, and without the work for the GPU. If it costs nothing on a fast computer, there are
+		// no slow frames and nothing to name. A frame of 50 or 51 ms can be a slow one for the page and none for the recorder, because they do not look at
+		// the clock at the same moment.
+
+		const gains = { ...Object.fromEntries( causes.map( ( cause ) => [ cause, gainWithout( times, calm[ gpuMs ], 50 ) ] ) ), gpu: gpuMs === 3 ? 0 : gainWithout( times, light[ name ], 50, 2600 / EVERY ) };
+		const most = Math.max( ...Object.values( gains ) );
+
+		// Filling mapped memory is the page's own code, so nobody can time it apart from the rest. The advice has to name the data then.
+
+		if ( name === 'mapped memory' && ( inTimer || /how this data is made/.test( top?.hint ) ) ) gains[ inTimer ? 'outside' : 'script' ] = gains.upload;
+		const gain = gains[ top?.cause ] ?? 0;
+		const clear = times.filter( ( ms ) => ms > 52 ).length >= 2, named = clear ? gain >= 0.85 * most : gpuMs === 20 || r.main !== 'gpu', fits = clear === false || Math.abs( ( top?.share ?? 0 ) - gain ) <= 0.2;
+		out.push( { name: `${ name }, GPU ${ gpuMs } ms`, ok: named && fits, top: top?.cause ?? null, share: + ( top?.share ?? 0 ).toFixed( 2 ), named, fits, gains: Object.fromEntries( Object.entries( gains ).map( ( [ cause, x ] ) => [ cause, + x.toFixed( 2 ) ] ) ), slow, slowMs: + average( times.filter( ( ms ) => ms > 50 ) ).toFixed( 1 ), usualMs: + average( calm[ gpuMs ] ).toFixed( 1 ), says: r.causes.slice( 0, 4 ).map( ( c ) => `${ c.cause } ${ c.share.toFixed( 2 ) }` ).join( ', ' ), main: r.main, steady: r.steady } );
+
+	}
+
+}
+
+scope.stop();
+await finish( { load, out } );
+</script>

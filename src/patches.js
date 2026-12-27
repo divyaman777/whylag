@@ -4,13 +4,16 @@
 
 const owners = new WeakMap(); // object -> Map( name -> { original, own, layers, current } )
 
+/** The browser's own function, also while it is replaced. */
+export const originalOf = ( owner, name ) => owners.get( owner )?.get( name )?.original ?? owner?.[ name ];
+
 export function createPatches() {
 
 	const mine = [];
 
-	// `make` gets the function to call and returns the replacement.
+	// `make` gets the function to call and returns the replacement. The later one gets the call first, except with `inside`.
 
-	const replace = ( owner, name, make ) => {
+	const replace = ( owner, name, make, inside = false ) => {
 
 		if ( ! owner || typeof owner[ name ] !== 'function' ) return;
 
@@ -28,7 +31,7 @@ export function createPatches() {
 
 		}
 
-		entry.layers.push( make );
+		if ( inside ) entry.layers.unshift( make ); else entry.layers.push( make );
 		mine.push( { owner, name, entry, make } );
 		apply( owner, name, entry );
 

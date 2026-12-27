@@ -1,24 +1,117 @@
-<!doctype html><meta charset=utf-8><title>stutterscope ground truth, WebGPU</title><style>body{margin:0;background:#222}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c></canvas>
-<script type=module>
-// The same idea as ground-truth.html for WebGPU: one known problem at a time. ?tag=x&gpu=low-power
+<!doctype html>
+<meta charset="utf-8">
+<title>stutterscope: known problems, WebGPU</title>
+<style>
+body { margin: 0; background: #222; }
+canvas { width: 100vw; height: 100vh; display: block; }
+</style>
+<canvas id="canvas" width="1280" height="720"></canvas>
+<script type="module">
+// The same as ground-truth.html for WebGPU: one known problem at a time, then the same game without it.
+// ?gpu=low-power or ?gpu=high-performance chooses the graphics chip. ?only=script,gpu plays only these.
+//
+// Some browsers let a WebGPU page go on at full speed while the pictures pile up. So the load is found with single frames, and after every
+// case the page waits until the GPU has finished.
+
 import { diagnose } from '../src/diagnose.js';
-const P=new URLSearchParams(location.search),scope=diagnose({slow:35}),out=[],send=(more)=>fetch('/result',{method:'POST',body:JSON.stringify({tag:P.get('tag'),ua:navigator.userAgent.match(/(Firefox|Chrome)\/[\d.]+/)?.[0],visible:document.visibilityState,out,...more})}).then(()=>{document.title='done'});
-try{
-const adapter=await navigator.gpu?.requestAdapter({powerPreference:P.get('gpu')||undefined});if(!adapter)throw new Error('no WebGPU adapter');
-const dev=await adapter.requestDevice();let lost='';dev.lost.then(i=>{lost=i.message||i.reason});const errors=[];dev.onuncapturederror=e=>errors.push(e.error.message.slice(0,200));
-const cv=document.getElementById('c');cv.width=1280;cv.height=720;const ctx=cv.getContext('webgpu'),format=navigator.gpu.getPreferredCanvasFormat();ctx.configure({device:dev,format});
-const VS='@vertex fn v(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{return vec4f(f32(i&1u)*4.-1.,f32(i>>1u)*4.-1.,0,1);}';
-const desc=(code)=>{const module=dev.createShaderModule({code:VS+code});return{layout:'auto',vertex:{module},fragment:{module,targets:[{format}]},primitive:{topology:'triangle-list'}}};
-const load=dev.createRenderPipeline(desc('@group(0)@binding(0) var<uniform> n:vec4u;@fragment fn f(@builtin(position) p:vec4f)->@location(0) vec4f{var a=p.x*.01;for(var i=0u;i<n.x;i++){a=sin(a+p.y);}return vec4f(a,.2,.3,1);}'));
-const ub=dev.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),group=dev.createBindGroup({layout:load.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:ub}}]});
-let seed=Math.random();const big=()=>{seed+=.37;let s='@fragment fn f(@builtin(position) p:vec4f)->@location(0) vec4f{var v=p*.01;';for(let i=0;i<260;i++)s+=`v=v.yzwx*${(1+(seed*i)%1).toFixed(5)}+sin(v*${(seed+i*.01).toFixed(5)})+cos(v.zxyw+${(i*.013).toFixed(4)});`;return s+'return v;}'};
-const draw=(n,also)=>{dev.queue.writeBuffer(ub,0,new Uint32Array([n,0,0,0]));const e=dev.createCommandEncoder(),p=e.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',storeOp:'store'}]});p.setPipeline(load);p.setBindGroup(0,group);p.draw(3);if(also){p.setPipeline(also);p.draw(3)}p.end();dev.queue.submit([e.finish()])};
-const busy=ms=>{const t=performance.now();while(performance.now()-t<ms);};
-const play=(ms,fn)=>new Promise(r=>{let i=0,t0=0,l=0,d=[];const f=t=>{if(!t0)t0=t;else d.push(t-l);l=t;if(t-t0>ms||lost)return r(d.sort((a,b)=>a-b));fn(i++);requestAnimationFrame(f)};requestAnimationFrame(f)}),med=d=>d[d.length>>1],rest=(ms=400)=>new Promise(r=>setTimeout(r,ms));
-await play(400,()=>draw(1));let heavy=64;const one=async n=>{const t=performance.now();draw(n);await dev.queue.onSubmittedWorkDone();return performance.now()-t};await one(heavy);while(heavy<20000&&Math.min(await one(heavy),await one(heavy))<45){heavy=Math.round(heavy*1.4);await rest(50)}
-let mib=16,data=new Uint8Array(mib<<20),dst=dev.createBuffer({size:128<<20,usage:GPUBufferUsage.COPY_DST});const up=()=>{dev.queue.writeBuffer(dst,0,data);draw(1)};while(mib<128&&med(await play(300,up))<40){mib*=2;data=new Uint8Array(mib<<20)}await rest();if(lost)throw new Error('The browser lost the graphics device: '+lost);
-const M={clean:[null,()=>draw(1)],building:['building',i=>{if(i%8===0)draw(1,dev.createRenderPipeline(desc(big())));else draw(1)}],upload:['upload',up],script:['script',i=>{draw(1);if(i%6===0)busy(60)}],gpu:['gpu',()=>draw(heavy)],outside:['outside',i=>{draw(1);if(i%6===0)setTimeout(()=>busy(60),0)}]};
-for(const[name,[want,fn]]of Object.entries(M)){await play(300,()=>draw(1));scope.reset();const d=await play(3000,fn),r=scope.report();if(lost)throw new Error('The browser lost the graphics device during "'+name+'": '+lost);const top=r.causes[0];out.push({name,want:want?[want]:[],top:top?.cause??null,share:top?+top.share.toFixed(2):null,second:r.causes[1]?.cause??null,ok:want==='upload'?top?.cause===want||/uploads first/.test(top?.hint):want?top?.cause===want:r.slowFrames<=2,fps:+(1000*d.length/d.reduce((a,b)=>a+b,0)).toFixed(1),median:+med(d).toFixed(1),slow:r.slowFrames,built:r.shadersBuilt,text:scope.text()});await rest()}
-await send({gpu:scope.report().gpu,heavy,mib,lost,errors:errors.slice(0,3)});
-}catch(e){await send({error:String(e),gpu:scope.report().gpu})}
+import { average, busy, calibrateQueue, finish, finished, measureScreen, newShader, play, query, saidBy, screenMs, skip } from './lib.js';
+
+const adapter = await navigator.gpu?.requestAdapter( { powerPreference: query.get( 'gpu' ) || undefined } );
+if ( ! adapter ) await skip( 'this browser has no WebGPU here' );
+
+const device = await adapter.requestDevice(), errors = [];
+let over = false;
+device.lost.then( ( info ) => { if ( over === false ) finish( { error: `The browser lost the graphics device: ${ info.message || info.reason }` } ); } );
+device.onuncapturederror = ( event ) => errors.push( event.error.message.slice( 0, 200 ) );
+
+const context = document.getElementById( 'canvas' ).getContext( 'webgpu' ), format = navigator.gpu.getPreferredCanvasFormat();
+context.configure( { device, format } );
+
+const vertex = '@vertex fn v( @builtin( vertex_index ) i: u32 ) -> @builtin( position ) vec4f { return vec4f( f32( i & 1u ) * 4.0 - 1.0, f32( i >> 1u ) * 4.0 - 1.0, 0.0, 1.0 ); }\n';
+const describe = ( code ) => { const module = device.createShaderModule( { code: vertex + code } ); return { layout: 'auto', vertex: { module }, fragment: { module, targets: [ { format } ] } }; };
+const pixels = device.createRenderPipeline( describe( '@group( 0 ) @binding( 0 ) var<uniform> n: vec4u; @fragment fn f( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { var a = p.x * 0.01; for ( var i = 0u; i < n.x; i ++ ) { a = sin( a + p.y ); } return vec4f( a, 0.2, 0.3, 1.0 ); }' ) );
+const uniform = device.createBuffer( { size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } ), target = device.createBuffer( { size: 128 * 1048576, usage: GPUBufferUsage.COPY_DST } );
+const group = device.createBindGroup( { layout: pixels.getBindGroupLayout( 0 ), entries: [ { binding: 0, resource: { buffer: uniform } } ] } ), data = new Uint8Array( 128 * 1048576 );
+const newPipeline = () => describe( `@fragment fn f( @builtin( position ) p: vec4f ) -> @location( 0 ) vec4f { ${ newShader( 'var', 'p' ) } return v; }` );
+
+const draw = ( amount, also ) => {
+
+	device.queue.writeBuffer( uniform, 0, new Uint32Array( [ amount, 0, 0, 0 ] ) );
+	const encoder = device.createCommandEncoder(), pass = encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' } ] } );
+	pass.setPipeline( pixels );
+	pass.setBindGroup( 0, group );
+	pass.draw( 3 );
+	if ( also ) { pass.setPipeline( also ); pass.draw( 3 ); }
+	pass.end();
+	device.queue.submit( [ encoder.finish() ] );
+
+};
+
+const light = () => draw( 1 ), upload = ( mib ) => { device.queue.writeBuffer( target, 0, data, 0, mib * 1048576 ); light(); };
+
+await measureScreen( light );
+const { queue } = device, only = query.get( 'only' )?.split( ',' );
+await finished( queue );
+const heavy = await calibrateQueue( queue, draw, 32, 45, 40000 ), low = Math.round( heavy * 0.62 );
+const mib = ! only || only.includes( 'upload' ) ? await calibrateQueue( queue, upload, 8, 45, 128 ) : 0;
+const every = ( n, problem ) => ( i ) => { light(); if ( i % n === 0 ) problem( i ); };
+
+const cases = {
+
+	clean: [ [], light, light ],
+	building: [ [ 'building', 'pipeline' ], ( i ) => { if ( i % 8 === 0 ) draw( 1, device.createRenderPipeline( newPipeline() ) ); else light(); }, light ],
+	'building ahead': [ [], ( i ) => { if ( i % 8 === 0 ) device.createRenderPipelineAsync( newPipeline() ); light(); }, light ],
+	upload: [ [ 'upload', 'gpu' ], () => upload( mib ), light ],
+	'mapped memory': [ [ 'upload', 'script', 'gpu' ], () => { // three.js sends its geometry like this
+
+		const from = device.createBuffer( { size: 48 << 20, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true } ), encoder = device.createCommandEncoder();
+		new Uint8Array( from.getMappedRange() ).set( data.subarray( 0, 48 << 20 ) );
+		from.unmap();
+		encoder.copyBufferToBuffer( from, 0, target, 0, 48 << 20 );
+		device.queue.submit( [ encoder.finish() ] );
+		from.destroy();
+		light();
+
+	}, light ],
+	script: [ [ 'script' ], every( 6, () => busy( 60 ) ), light ],
+	gpu: [ [ 'gpu' ], () => draw( heavy ), light ],
+	outside: [ [ 'outside' ], every( 6, () => setTimeout( () => busy( 60 ), 0 ) ), light ],
+	'low-gpu': [ [ 'gpu' ], () => draw( low ), light ],
+	'low-script': [ [ 'script' ], () => { light(); busy( 26 ); }, light ]
+
+};
+
+const out = [], scope = diagnose( { slow: 35 } );
+
+for ( const [ name, [ want, problem, fixed ] ] of Object.entries( cases ) ) {
+
+	if ( only && only.includes( name ) === false ) continue;
+
+	await play( 300, light );
+	scope.reset();
+	await play( 2200, problem );
+	const r = scope.report(), frames = scope.frames(), text = scope.text();
+	await finished( queue );
+	await play( 300, fixed );
+	const withoutMs = average( await play( 900, fixed ) );
+	await finished( queue );
+
+	const withProblemMs = 1000 * r.seconds / r.frames, saved = saidBy( r ), said = want.reduce( ( sum, cause ) => sum + ( saved[ cause ] || 0 ), 0 ), expectedMs = Math.max( screenMs, withProblemMs - said );
+	const top = ( r.steady || r.causes.length === 0 ? r.otherCauses : r.causes )[ 0 ];
+
+	// A large upload keeps the page busy for a short time and the GPU for a long one. The hint has to name it then. If pipelines are built
+	// ahead of time, a slower browser may show a few longer frames, so only the page itself has to stay free there. If the pictures pile up,
+	// no frame is long.
+
+	const counted = name !== 'mapped memory' || Math.abs( r.mostUploadedMiB - 48 ) < 0.1;
+	const little = Math.max( 0.15 * withProblemMs, screenMs / 2 ), nothing = r.main === null && withProblemMs - withoutMs <= little; // on a fast computer, a problem may cost nothing
+	const named = want.length === 0 ? r.main === null || ( name === 'building ahead' && r.main !== 'pipeline' && r.main !== 'script' ) : nothing || ( want.includes( r.main ) && ( name !== 'upload' || r.main === 'upload' || /uploads first/.test( top?.hint ) ) );
+	const fits = want.length === 0 || r.late || Math.abs( expectedMs - withoutMs ) <= little;
+
+	out.push( { name, ok: named && fits && counted, mib: + r.mostUploadedMiB.toFixed( 1 ), top: r.main, share: + ( said / withProblemMs ).toFixed( 2 ), want, named, fits, late: r.late, gpuFps: r.gpuFps && + r.gpuFps.toFixed( 1 ), lagMs: r.gpuLagMs && Math.round( r.gpuLagMs ), withProblemMs: + withProblemMs.toFixed( 1 ), withoutMs: + withoutMs.toFixed( 1 ), expectedMs: + expectedMs.toFixed( 1 ), frames: frames.length, text } );
+
+}
+
+over = true;
+await finish( { gpu: scope.report().gpu, heavy, mib, errors: errors.slice( 0, 3 ), out } );
 </script>

@@ -29,7 +29,7 @@ const succeed = ( args, cwd ) => {
 };
 
 const npm = process.env.npm_execpath; // set by npm. On Windows, "npm" is a batch file that Node.js cannot start directly.
-const compile = ( ...args ) => succeed( [ path.join( root, 'node_modules/typescript/bin/tsc' ), '--noEmit', '--pretty', 'false', '--types', '', ...args ] );
+const tsc = [ path.join( root, 'node_modules/typescript/bin/tsc' ), '--noEmit', '--pretty', 'false', '--types', '' ];
 
 before( () => {
 
@@ -89,9 +89,15 @@ test( 'the command starts', () => {
 
 } );
 
-test( 'src has no undefined names and no misspelt browser functions', () => {
+// Most of what TypeScript says about plain JavaScript is no mistake, it only cannot find out the types. These messages are nearly always right:
+// 2304 and 2552 (unknown name), 2551 (nearly the name of a function that exists), 6053 (file not found), 6133 (never used).
 
-	compile( '--allowJs', '--checkJs', '--strict', 'false', '--noUnusedLocals', '--target', 'es2024', '--lib', 'es2024,dom,dom.iterable', '--module', 'node16', path.join( root, 'src/index.js' ) );
+test( 'src has no unknown names and nothing unused', () => {
+
+	fs.writeFileSync( path.join( project, 'planted.js' ), 'plantedMistake();' ); // shows that the check works
+	const files = [ 'src/index.js', 'src/cli/main.js' ].map( ( name ) => path.join( root, name ) );
+	const { all } = run( [ ...tsc, '--allowJs', '--checkJs', '--strict', 'false', '--noUnusedLocals', '--target', 'es2024', '--lib', 'es2024,dom,dom.iterable', '--module', 'node16', 'planted.js', ...files ] );
+	assert.deepEqual( all.split( /\r?\n/ ).filter( ( line ) => /error TS(2304|2551|2552|6053|6133):/.test( line ) ), [ "planted.js(1,1): error TS2304: Cannot find name 'plantedMistake'." ] );
 
 } );
 
@@ -162,7 +168,7 @@ test( 'the types fit the real objects, and find mistakes', async ( t ) => {
 
 	const files = fs.readdirSync( project ).filter( ( name ) => name.endsWith( '.ts' ) );
 	const strict = [ '--strict', '--noUncheckedIndexedAccess', '--exactOptionalPropertyTypes', '--target', 'es2022', '--lib', 'es2022,dom' ];
-	await t.test( 'in Node.js', () => { compile( ...strict, '--module', 'node16', ...files ); } );
-	await t.test( 'with a bundler', () => { compile( ...strict, '--module', 'esnext', '--moduleResolution', 'bundler', ...files ); } );
+	await t.test( 'in Node.js', () => { succeed( [ ...tsc, ...strict, '--module', 'node16', ...files ] ); } );
+	await t.test( 'with a bundler', () => { succeed( [ ...tsc, ...strict, '--module', 'esnext', '--moduleResolution', 'bundler', ...files ] ); } );
 
 } );

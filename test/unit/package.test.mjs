@@ -79,11 +79,20 @@ test( 'can be imported without a browser, as in server-side rendering', () => {
 
 } );
 
-test( 'the library uses nothing that can send or store data, as promised in SECURITY.md', () => {
+test( 'nothing is sent or stored, as promised in SECURITY.md', () => {
 
-	const files = [ 'dist/stutterscope.js', ...fs.readdirSync( path.join( installed, 'src' ) ).filter( ( name ) => name.endsWith( '.js' ) ).map( ( name ) => 'src/' + name ) ];
+	const files = ( folder ) => fs.readdirSync( path.join( installed, folder ) ).filter( ( name ) => name.endsWith( '.js' ) ).map( ( name ) => `${ folder }/${ name }` );
+	const code = ( name ) => read( name ).replace( /\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '' ); // without the comments
+
+	// The library uses no function that could
+
 	const risky = /\b(fetch|sendBeacon|importScripts|import|eval)\s*\(|\b(XMLHttpRequest|WebSocket\w*|WebTransport|EventSource|RTCPeerConnection|Worker|Image|localStorage|sessionStorage|indexedDB|caches|cookie\w*|innerHTML|src|href)\b/;
-	for ( const name of files ) assert.doesNotMatch( read( name ).replace( /\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '' ), risky, name ); // without the comments
+	for ( const name of [ ...files( 'src' ), ...files( 'dist' ) ] ) assert.doesNotMatch( code( name ), risky, name );
+
+	// The command opens one connection, to the Firefox that it has started
+
+	const connections = /\bfetch\b|\bnew \w*Socket\b|\bnet\.(?!isIP\b)\w+|['"](node:)?(dgram|dns|https?|http2|tls)(\/promises)?['"]/g;
+	assert.deepEqual( files( 'src/cli' ).flatMap( ( name ) => code( name ).match( connections ) ?? [] ), [ 'new WebSocket' ] );
 
 } );
 

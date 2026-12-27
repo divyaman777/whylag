@@ -27,7 +27,7 @@ export function talk( write, onEvent ) {
 		if ( ended !== null ) return reject( ended );
 
 		const id = ++ last;
-		const timer = setTimeout( () => { waiting.delete( id ); reject( new Problem( `The browser did not answer within ${ limit } seconds (${ method }).` ) ); }, 1000 * limit );
+		const timer = setTimeout( () => { waiting.delete( id ); reject( Object.assign( new Problem( `The browser did not answer within ${ limit } seconds (${ method }).` ), { late: true } ) ); }, 1000 * limit );
 		waiting.set( id, { resolve: ( x ) => { clearTimeout( timer ); resolve( x ); }, reject: ( x ) => { clearTimeout( timer ); reject( x ); } } );
 		write( JSON.stringify( { id, method, params, ...more } ) );
 

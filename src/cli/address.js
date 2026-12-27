@@ -59,8 +59,9 @@ const REASONS = [
 	[ /EMPTY_RESPONSE|CONNECTION_RESET|CONNECTION_CLOSED|NET_RESET|NET_INTERRUPT/, 'the server closed the connection without an answer.' ],
 	[ /ERR_SSL|SSL_ERROR|ERR_INVALID_HTTP_RESPONSE/, 'the server does not speak this kind of http or https.' ],
 	[ /ERR_CERT|SEC_ERROR|MOZILLA_PKIX/, 'its certificate is not valid. That is only accepted for addresses on this computer.', true ],
-	[ /UNSAFE_PORT|PORT_ACCESS/, 'browsers do not open this port, for safety.' ],
-	[ /FILE_NOT_FOUND/, 'there is no such file.' ],
+	[ /UNSAFE_PORT|PORT_ACCESS|deniedPortAccess/, 'browsers do not open this port, for safety.' ],
+	[ /TOO_MANY_REDIRECTS|REDIRECT_LOOP/, 'the server sends the browser from address to address without an end.', true ],
+	[ /FILE_NOT_FOUND/, 'there is no such file, or this browser cannot see it. One from the snap store of Linux only sees your home folder.' ],
 	[ /ERR_ABORTED|BINDING_ABORTED/, 'the server sent a file to save, or nothing, instead of a page.', true ]
 ];
 

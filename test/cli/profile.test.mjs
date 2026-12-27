@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { busiest, fromChrome, fromFirefox } from '../../src/cli/profile.js';
+
+// A small program: frame() calls update() and draw(). draw() calls the built-in drawArrays() through a function of the recorder.
+// The browsers look every millisecond. The clock of the profile is 5000 ahead of the page's clock.
+
+const main = 'http://game/main.js', clock = [ 300, 320 ];
+const program = ( ...parts ) => [ ...parts, [ 'idle', 300 - parts.reduce( ( sum, x ) => sum + x[ 1 ], 0 ) ], [ 'clock', 5 ], [ 'now', 15 ], [ 'idle', 1 ] ];
+
+/** The same program in the words of both browsers. */
+const inChrome = ( ...parts ) => {
+
+	const node = ( id, functionName, children, line = - 1, url = line < 0 ? '' : main ) => ( { id, callFrame: { functionName, scriptId: line < 0 ? '0' : '7', url, lineNumber: line, columnNumber: line < 0 ? - 1 : 4 }, children } );
+	const nodes = [ node( 1, '(root)', [ 2, 7, 8, 9, 10, 12 ] ), node( 2, 'frame', [ 3, 4 ], 0 ), node( 3, 'update', undefined, 9 ), node( 4, 'draw', [ 5 ], 19 ), node( 5, '', [ 6 ], 99, 'stutterscope' ), node( 6, 'drawArrays' ),
+		node( 7, '(garbage collector)' ), node( 8, '(idle)' ), node( 9, '(program)' ), node( 10, 'stutterscopeClock', [ 11 ], 3, '' ), node( 11, 'now' ), node( 12, 'onmessage', [ 13 ], 99, 'stutterscope' ), node( 13, 'getSyncParameter' ) ];
+	const ids = { frame: 2, update: 3, draw: 4, recorder: 5, native: 6, gc: 7, idle: 8, browser: 9, clock: 10, now: 11, check: 13 };
+	const samples = program( ...parts ).flatMap( ( [ name, ms ] ) => Array( ms ).fill( ids[ name ] ) );
+	return fromChrome( { nodes, startTime: 5e6 - 1000, samples, timeDeltas: samples.map( () => 1000 ) } );
+
+};
+
+const inFirefox = ( ...parts ) => {
+
+	const stringTable = [ '(root)', `frame (${ main }:1:5)[9]`, `update (${ main }:10:5)[9]`, `draw (${ main }:20:5)[9]`, 'apply (stutterscope:100:5)[8]', 'WebGL2RenderingContext.drawArrays', 'Minor GC', 'PollWrapper', 'RefreshDriver tick', 'stutterscopeClock (debugger eval code:4:5)[7]',
+		'Performance.now', 'stutterscope:200:1[8]', 'WebGL2RenderingContext.getSyncParameter', '0x7013837bb79d' ];
+	const category = [ 1, 2, 2, 2, 2, 3, 4, 0, 1, 2, 3, 2, 3, null ];
+	const stacks = [ [ null, 0 ], [ 0, 1 ], [ 1, 2 ], [ 1, 3 ], [ 3, 4 ], [ 4, 5 ], [ 2, 6 ], [ 0, 7 ], [ 0, 8 ], [ 0, 9 ], [ 9, 10 ], [ 0, 11 ], [ 11, 12 ], [ 2, 13 ], [ 7, 13 ] ];
+	const ids = { frame: 1, update: 13, draw: 3, recorder: 4, native: 5, gc: 6, idle: 14, browser: 8, clock: 9, now: 10, check: 12 }; // machine code inside update() and in the idle time
+	const thread = { stringTable, stackTable: { schema: { prefix: 0, frame: 1 }, data: stacks }, frameTable: { schema: { location: 0, category: 6 }, data: stringTable.map( ( x, i ) => [ i, false, 0, null, null, null, category[ i ] ] ) },
+		samples: { schema: { stack: 0, time: 1 }, data: program( ...parts ).flatMap( ( [ name, ms ] ) => Array( ms ).fill( ids[ name ] ) ).map( ( id, i ) => [ id, 5000 + i ] ) } };
+	thread.samples.data.push( [ null, 9999 ] );
+	return fromFirefox( { meta: { categories: [ 'Idle', 'Other', 'JavaScript', 'DOM', 'GC / CC' ].map( ( name ) => ( { name } ) ) }, processes: [ { threads: [ { stringTable: [ 'something else' ] } ] }, { threads: [ thread ] } ] } );
+
+};
+
+const near = ( a, b ) => assert.ok( Math.abs( a - b ) < 0.03, `${ a } instead of ${ b }` );
+
+for ( const [ browser, record, native ] of [ [ 'Chrome', inChrome, 'drawArrays' ], [ 'Firefox', inFirefox, 'WebGL2RenderingContext.drawArrays' ] ] ) {
+
+	test( `${ browser }: the functions of the slow frames, the longest first`, () => {
+
+		// The first frame lasts from 0 to 60, the second one from 60 to 100
+
+		const profile = record( [ 'update', 30 ], [ 'draw', 2 ], [ 'native', 10 ], [ 'recorder', 2 ], [ 'gc', 8 ], [ 'check', 2 ], [ 'idle', 6 ], [ 'frame', 40 ] );
+		const list = busiest( profile, clock, [ [ 0, 60 ] ] );
+
+		assert.deepEqual( list.map( ( x ) => x.name ), [ 'update', 'draw', 'garbage collection' ], 'neither what is idle, nor this tool, nor the next frame' );
+		near( list[ 0 ].share, 30 / 60 );
+		near( list[ 1 ].share, 12 / 60 );
+		near( list[ 2 ].share, 8 / 60 );
+		assert.deepEqual( list.map( ( x ) => x.mostly ), [ null, native, null ] );
+		assert.deepEqual( list.map( ( x ) => [ x.file, x.line, x.column ] ), [ [ main, 10, 5 ], [ main, 20, 5 ], [ '', 0, 0 ] ] );
+		near( busiest( profile, clock, [ [ 60, 40 ] ] )[ 0 ].share, 1 );
+
+	} );
+
+	test( `${ browser }: frames with gaps between them, looks in a wrong order, and the browser itself`, () => {
+
+		const profile = record( [ 'update', 20 ], [ 'draw', 20 ], [ 'browser', 60 ] );
+		[ profile.looks[ 3 ], profile.looks[ 90 ] ] = [ profile.looks[ 90 ], profile.looks[ 3 ] ];
+		const list = busiest( profile, clock, [ [ 0, 10 ], [ 30, 20 ] ] );
+		assert.deepEqual( list.map( ( x ) => x.name ).sort(), [ 'draw', 'the browser itself', 'update' ] );
+		for ( const x of list ) assert.ok( Math.abs( x.ms - 10 ) <= 1, `${ x.name }: ${ x.ms } ms` );
+
+	} );
+
+}
+
+test( 'the profile of another page', () => {
+
+	const { calls, looks } = inChrome( [ 'update', 100 ] );
+	assert.equal( busiest( { calls: calls.map( ( x ) => ( { ...x, name: 'other' } ) ), looks }, clock, [ [ 0, 60 ] ] ), null );
+	assert.equal( busiest( fromFirefox( { meta: { categories: [] }, processes: [ { threads: [ { stringTable: [] } ] } ] } ), clock, [ [ 0, 60 ] ] ), null );
+
+} );

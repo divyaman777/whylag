@@ -7,6 +7,7 @@ import path from 'node:path';
 import { didNotOpen, isThisComputer } from './address.js';
 import { launch } from './launch.js';
 import { Problem } from './options.js';
+import { fromChrome } from './profile.js';
 import { RECORDER } from './recorder.js';
 import { talk } from './talk.js';
 
@@ -18,18 +19,23 @@ const SWITCHES = [ '--remote-debugging-pipe', '--no-first-run', '--no-default-br
 	'--do-not-de-elevate', // Windows, started by an administrator: Chrome would start itself again, without the pipe
 	'--disable-features=MacAppCodeSignClone,msForceBrowserSignIn,msEdgeUpdateLaunchServicesPreferredVersion' ]; // a copy of Chrome in the temporary folder; Edge's questions
 
-// Without a window there is often no graphics chip either. Chrome then needs this switch to draw at all. Its documentation (docs/gpu/swiftshader.md)
-// recommends it for tests, but not for pages that nobody trusts.
+// Without a window there is often no graphics chip either. Chrome then draws with the processor if a switch allows it. Its documentation
+// (docs/gpu/swiftshader.md) recommends this for tests, but not for pages that nobody trusts. On Linux it never uses the chip without a window.
+// There the whole page is drawn with the processor: if only the game is, Chrome copies every picture back on the thread of the page, and a game
+// that is too much for the GPU looks as if its timers were slow (measured: 900 of 1000 ms).
 
-const HEADLESS = [ '--headless', '--window-size=1920,1080', '--enable-unsafe-swiftshader' ];
+const HEADLESS = [ '--headless', '--window-size=1920,1080', '--enable-unsafe-swiftshader', ...( process.platform === 'linux' ? [ '--use-angle=swiftshader', '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader' ] : [] ) ];
 
 /** A container often has only 64 MiB of shared memory. Pages crash there, unless the browser uses files instead. */
 const littleSharedMemory = () => { try { const { bavail, bsize } = fs.statfsSync( '/dev/shm' ); return bavail * bsize < 256 * 1048576; } catch { return false; } };
 
 /**
- * @return {Object} `version`, `go( address )`, `ask( expression )`, `over` (resolves when no page is left, with the reason) and `close()`.
+ * @param {Object} browser - From findBrowser().
+ * @param {Object} options - The user's `headless` and `sandbox`, more `flags` for the browser, and `each`: milliseconds between two looks at the
+ *   running function, see profile.js.
+ * @return {Object} `version`, `go( address )`, `ask( expression )`, `profiles()`, `over` (resolves when no page is left, with the reason) and `close()`.
  */
-export async function openChrome( browser, { headless, sandbox, flags } ) {
+export async function openChrome( browser, { headless, sandbox, flags, each } ) {
 
 	const { child, ended, running, clean } = launch( browser, {
 		pipes: [ 'pipe', 'pipe' ],
@@ -45,7 +51,7 @@ export async function openChrome( browser, { headless, sandbox, flags } ) {
 
 	ended.then( ( problem ) => { end( problem ); isOver( 'The browser was closed' ); } );
 	child.stdio[ 3 ]?.on( 'error', () => {} ); // it has ended, `ended` tells why
-	child.stdio[ 4 ]?.on( 'error', () => {} ).setEncoding( 'utf8' ).on( 'data', ( text ) => { const parts = ( rest + text ).split( '\0' ); rest = parts.pop(); parts.forEach( hear ); } );
+	child.stdio[ 4 ]?.on( 'error', () => {} ).setEncoding( 'utf8' ).on( 'data', ( text ) => { const parts = text.split( '\0' ); parts[ 0 ] = rest + parts[ 0 ]; rest = parts.pop(); parts.forEach( hear ); } );
 
 	// Everything new waits at its start until the recorder is in it. `Runtime` stays off: while it is on, every console message of the game
 	// costs eight times as much (measured).
@@ -55,7 +61,7 @@ export async function openChrome( browser, { headless, sandbox, flags } ) {
 	const prepare = async ( sessionId, type ) => {
 
 		const tell = ( method, params ) => send( method, params, { sessionId } );
-		const steps = [];
+		const steps = [ tell( 'Profiler.enable' ), tell( 'Profiler.setSamplingInterval', { interval: 1000 * each } ), tell( 'Profiler.start' ) ];
 
 		if ( type === 'worker' ) steps.push( tell( 'Runtime.evaluate', { expression: RECORDER } ) ); // workers inside it do not matter, they have no requestAnimationFrame
 		if ( type === 'page' || type === 'iframe' ) steps.push( tell( 'Page.enable' ), tell( 'Inspector.enable' ), tell( 'Page.addScriptToEvaluateOnNewDocument', { source: RECORDER } ), tell( 'Target.setAutoAttach', follow( 'iframe', 'worker' ) ) );
@@ -115,8 +121,9 @@ export async function openChrome( browser, { headless, sandbox, flags } ) {
 	/**
 	 * Runs an expression in every page, frame and worker. Gives the answers that are not undefined.
 	 * `force`: at the end of the recording, open questions of the page are closed and endless loops are stopped, so that every page can answer.
+	 * `silent` is called for a page that does not answer all the same.
 	 */
-	const ask = async ( expression, { limit = 3, force = false } = {} ) => {
+	const ask = async ( expression, { limit = 3, force = false, silent } = {} ) => {
 
 		const answers = await Promise.all( [ ...targets ].map( async ( [ sessionId, target ] ) => {
 
@@ -127,13 +134,16 @@ export async function openChrome( browser, { headless, sandbox, flags } ) {
 
 			if ( force === false || targets.has( sessionId ) === false ) return [];
 			await send( 'Runtime.terminateExecution', {}, { sessionId } ).catch( () => {} );
-			return evaluate( sessionId, target, expression, limit ).catch( () => [] );
+			return evaluate( sessionId, target, expression, limit ).catch( ( problem ) => { if ( problem.late ) silent?.(); return []; } );
 
 		} ) );
 
 		return answers.flat();
 
 	};
+
+	/** Which functions were running: one record for every page, frame and worker, see profile.js. */
+	const profiles = async () => ( await Promise.all( [ ...targets.keys() ].map( ( sessionId ) => send( 'Profiler.stop', {}, { sessionId } ).then( ( { profile } ) => [ fromChrome( profile ) ], () => [] ) ) ) ).flat();
 
 	const go = async ( address ) => {
 
@@ -165,7 +175,7 @@ export async function openChrome( browser, { headless, sandbox, flags } ) {
 		running();
 		await send( 'Target.setAutoAttach', follow( 'page' ) );
 		await Promise.race( [ ready, over.then( () => { throw new Problem( 'The browser was closed' ); } ) ] );
-		return { version: product, go, ask, over, close };
+		return { version: product, go, ask, profiles, over, close };
 
 	} catch ( error ) { clean(); throw error; }
 

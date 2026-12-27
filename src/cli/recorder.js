@@ -26,7 +26,7 @@ const start = () => {
 
 };
 
-if ( globalThis.document && location.href !== 'about:blank' ) return start();
+if ( globalThis.document && /^(http|file)/.test( location.href ) ) return start();
 
 let started = false;
 
@@ -49,9 +49,14 @@ export const SNAPSHOT = `( ( { scope, id } = {} ) => {
 
 export const RESET = 'globalThis.__stutterscope?.scope.reset()';
 
-/** The number of an error that the server has answered, 404 for example. Nothing if the page is all right. */
-export const ERROR_PAGE = `( () => {
-	const status = globalThis.top === globalThis && performance.getEntriesByType( 'navigation' )[ 0 ]?.responseStatus;
+/** Finds out in one page what keeps the GPU busy. Answers true when the recorder knows it. */
+export const testGpu = ( id ) => `globalThis.__stutterscope?.id === ${ id } ? __stutterscope.scope.testGpu().then( () => true, () => undefined ) : undefined`;
+
+/** What is wrong with the page that was opened: the number of the server's error, 404 for example. Nothing if it is all right. */
+export const WRONG_PAGE = `( () => {
+	if ( globalThis.top !== globalThis ) return;
+	if ( location.href === 'about:blank' ) return 'ERR_ABORTED'; // Firefox does not say it when it gets a file to save
+	const status = performance.getEntriesByType( 'navigation' )[ 0 ]?.responseStatus;
 	return status >= 400 && document.querySelector( 'canvas' ) === null ? status : undefined;
 } )()`;
 

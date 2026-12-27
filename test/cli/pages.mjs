@@ -7,14 +7,24 @@ const draw = `const gl = canvas.getContext( 'webgl2' ) || canvas.getContext( 'we
 	const frame = () => { gl.clear( gl.COLOR_BUFFER_BIT ); gl.drawArrays( gl.POINTS, 0, 1 ); requestAnimationFrame( frame ); }; requestAnimationFrame( frame );`;
 const page = ( code, body = '<canvas id="c"></canvas>' ) => `<!doctype html><meta charset="utf-8"><title>test</title>${ body }<script>${ code }</script>`;
 const game = ( code = '' ) => page( `const canvas = document.getElementById( 'c' ); ${ draw } ${ code }` );
+
+// A game with a GPU that is too slow. Whether the recorder recognises one depends on the speed of the computer, and test/run.mjs checks that. Here it
+// always says so, because these pages are for what the command does next.
+
+const slowGpu = ( code = '' ) => game( `const { scope } = __stutterscope, { report } = scope; scope.report = () => ( { ...report(), main: 'gpu' } ); ${ code }` );
+
+// The inside of a function that takes a known time
+
+const work = ( ms ) => `const end = performance.now() + ${ ms }; let x = 0; while ( performance.now() < end ) for ( let i = 0; i < 1000; i ++ ) x = Math.sin( x + i ); return x;`;
+const slow = `function findPaths() { ${ work( 45 ) } } function sortObjects() { ${ work( 20 ) } } ${ draw.replace( 'const frame = () => {', 'const frame = () => { findPaths(); sortObjects();' ) }`;
 const toWorker = ( file ) => page( `const canvas = document.getElementById( 'c' ).transferControlToOffscreen(); new Worker( '${ file }' ).postMessage( canvas, [ canvas ] );` );
 
 const files = {
 	'/game': game(),
 	'/nothing': page( '' ),
 	'/reload': game( "if ( ! sessionStorage.again ) setTimeout( () => { sessionStorage.again = 1; location.reload(); }, 1200 );" ),
-	'/away': page( "setTimeout( () => { location = '/game'; }, 500 );" ),
-	'/alert': game( "setTimeout( () => alert( 'Do you want to play?' ), 700 );" ),
+	'/away': page( "setTimeout( () => { location = '/game'; }, 300 );" ),
+	'/alert': game( "setTimeout( () => alert( 'Do you want to play?' ), 300 );" ),
 	'/leave': game( "addEventListener( 'beforeunload', ( e ) => e.preventDefault() );" ),
 	'/loop': game( 'setTimeout( () => { for ( ; ; ); }, 700 );' ),
 	'/popup': page( "open( '/game' );" ),
@@ -22,7 +32,22 @@ const files = {
 	'/frame': page( '', '<iframe src="/game"></iframe>' ),
 	'/two': page( '', '<iframe src="/game?first"></iframe><iframe src="/game?second"></iframe>' ),
 	'/worker': toWorker( '/worker.js' ),
-	'/worker.js': `onmessage = ( { data: canvas } ) => { ${ draw } };`,
+	'/worker.js': `onmessage = ( { data: canvas } ) => { ${ slow } };`,
+	'/script': page( `const canvas = document.getElementById( 'c' ); ${ slow }` ),
+	'/timer': game( `setInterval( function readLevel() { ${ work( 120 ) } }, 300 );` ),
+	'/gpu': slowGpu(),
+	'/gpu-fails': slowGpu( "scope.testGpu = () => Promise.reject( new Error( 'Not today' ) );" ),
+	'/gpu-hangs': slowGpu( 'scope.testGpu = () => new Promise( () => {} );' ),
+	'/webgpu': page( `( async () => {
+		const adapter = await navigator.gpu?.requestAdapter(), device = await adapter?.requestDevice(), context = document.getElementById( 'c' ).getContext( 'webgpu' );
+		if ( ! device ) return;
+		context.configure( { device, format: navigator.gpu.getPreferredCanvasFormat() } );
+		const frame = () => {
+			const encoder = device.createCommandEncoder();
+			encoder.beginRenderPass( { colorAttachments: [ { view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [ 0, 1, 0, 1 ] } ] } ).end();
+			device.queue.submit( [ encoder.finish() ] ); requestAnimationFrame( frame );
+		}; requestAnimationFrame( frame );
+	} )();` ),
 	'/no-webgl': page( "HTMLCanvasElement.prototype.getContext = () => null; Object.defineProperty( navigator, 'gpu', { value: undefined } );" ),
 	'/evil': game( "WebGLRenderingContext.prototype.getParameter = WebGL2RenderingContext.prototype.getParameter = () => 'evil \\x1b[31m\\x9b31m\\x07 name';" ),
 	'/own': game( "window.stutterscope = 'mine'; window.stutterscopeOptions = 'mine'; setTimeout( () => { document.title = stutterscope + stutterscopeOptions; }, 500 );" )
@@ -30,10 +55,12 @@ const files = {
 
 const special = {
 	'/redirect': ( q, r ) => r.writeHead( 302, { location: '/game' } ).end(),
+	'/circle': ( q, r ) => r.writeHead( 302, { location: '/circle' } ).end(),
 	'/file-to-save': ( q, r ) => r.writeHead( 200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="a.zip"' } ).end( 'x' ),
 	'/empty': ( q, r ) => r.writeHead( 204 ).end(),
 	'/hang-up': ( q, r ) => r.destroy(),
 	'/never': () => {},
+	'/slow': ( q, r ) => setTimeout( () => r.writeHead( 200, { 'content-type': 'text/html' } ).end( game() ), 3000 ),
 	'/game-with-404': ( q, r ) => r.writeHead( 404, { 'content-type': 'text/html' } ).end( game() ) // some hosts answer like this and send the game all the same
 };
 

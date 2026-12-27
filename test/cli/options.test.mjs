@@ -98,6 +98,9 @@ test( 'why a page did not open, in the words of both browsers', () => {
 	for ( const x of [ 'net::ERR_NAME_NOT_RESOLVED', 'NS_ERROR_UNKNOWN_HOST' ] ) says( x, /no server with this name/ );
 	for ( const x of [ 'net::ERR_EMPTY_RESPONSE', 'NS_ERROR_NET_RESET', 'NS_ERROR_NET_INTERRUPT' ] ) says( x, /without an answer/ );
 	for ( const x of [ 'net::ERR_CERT_AUTHORITY_INVALID', 'MOZILLA_PKIX_ERROR_SELF_SIGNED_CERT', 'SEC_ERROR_UNKNOWN_ISSUER' ] ) says( x, /certificate/, true );
+	for ( const x of [ 'net::ERR_UNSAFE_PORT', 'Error: deniedPortAccess', 'NS_ERROR_PORT_ACCESS_NOT_ALLOWED' ] ) says( x, /do not open this port/ );
+	for ( const x of [ 'net::ERR_TOO_MANY_REDIRECTS', 'Error: NS_ERROR_REDIRECT_LOOP' ] ) says( x, /without an end/, true );
+	for ( const x of [ 'net::ERR_FILE_NOT_FOUND', 'Error: NS_ERROR_FILE_NOT_FOUND' ] ) says( x, /no such file.*snap store/ );
 	says( 'The browser did not answer within 60 seconds (Page.navigate).', /did not answer in time/ );
 	says( 404, /answered 404 \(not found\)/, true );
 	says( 500, /answered 500\./, true );

@@ -695,7 +695,7 @@ export function describe( r ) {
 	if ( r.otherCauses.length > 0 ) lines.push( `${ r.steady === false ? 'Even without these, it would run at only' : r.slowFrames > 0 ? 'The main problem is not the few slow frames. Without them it would still run at only' : 'It runs steadily, but only at' } ${ ( 1000 / r.otherFrameMs ).toFixed( 0 ) } frames per second.` );
 	list( r.otherCauses, 'the usual frames', r.otherFrameMs );
 	if ( r.steady ) list( r.causes, 'the few slow frames', r.slowMs / r.slowFrames );
-	if ( r.late === false && r.gpuLagMs > 100 ) lines.push( `The GPU finishes a picture ${ Math.round( r.gpuLagMs ) } ms after the page has ordered it. That is how late the player sees a key press.${ r.main === 'shader' || r.main === 'building' ? '' : ' paceFrames() can shorten this.' }` );
+	if ( r.late === false && r.gpuLagMs > 100 ) lines.push( `The GPU finishes a picture ${ Math.round( r.gpuLagMs ) } ms after the page has ordered it. That is how late the player sees a key press.${ r.main === 'shader' || r.main === 'building' ? '' : ' paceFrames() can shorten this, except for WebGL in Firefox.' }` );
 	if ( r.gpuTest !== null ) lines.push( r.gpuTest.text );
 
 	lines.push( `Usual frame: ${ count( r.drawCalls ) } draw calls${ r.objects > r.drawCalls ? ` for ${ count( r.objects ) } objects` : '' }, ${ count( r.vertices ) } vertices. Most data in one frame: ${ r.mostUploadedMiB.toFixed( 1 ) } MiB. Shaders built: ${ r.shadersBuilt }${ r.shadersBuiltTwice > 0 ? `, ${ r.shadersBuiltTwice } of them with a text that had been built before` : '' }.` );

@@ -253,6 +253,6 @@ export interface Pacing {
 /**
  * Keeps the queue of the GPU short, so that the game reacts faster when the GPU is too slow. Call it before the game starts its loop.
  *
- * It does not make the GPU faster. It needs WebGL 2 or WebGPU.
+ * It does not make the GPU faster. It needs WebGL 2 or WebGPU, and leaves WebGL games in Firefox alone: there the queue is short anyway.
  */
 export function paceFrames( options?: PacingOptions ): Pacing;

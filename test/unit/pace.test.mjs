@@ -261,7 +261,7 @@ for ( const webgpu of [ false, true ] ) test( `the time never runs backwards for
 // A game may ask for its context right after it was lost. The fences from before are gone then. In Safari, a lost device never tells the end of
 // its work.
 
-for ( const [ api, like ] of [ [ 'WebGL', 'chrome' ], [ 'WebGL', 'safari' ], [ 'WebGL', 'firefox' ], [ 'WebGPU', 'safari' ], [ 'WebGPU', 'firefox' ] ] ) test( `what is lost does not hold the game back, and causes no errors: ${ api } in ${ like }`, async () => {
+for ( const [ api, like ] of [ [ 'WebGL', 'chrome' ], [ 'WebGL', 'safari' ], [ 'WebGPU', 'safari' ], [ 'WebGPU', 'firefox' ] ] ) test( `what is lost does not hold the game back, and causes no errors: ${ api } in ${ like }`, async () => {
 
 	const webgpu = api === 'WebGPU';
 	browser = fakeBrowser( { refresh: 1000 / 60, ahead: 1000, like, sleepy: like === 'firefox' } );
@@ -426,5 +426,25 @@ for ( const recorder of [ 'first', 'last' ] ) for ( const webgpu of [ false, tru
 	assert.equal( r.drawnOutside, 0 );
 	assert.ok( Math.abs( r.drawnFrames - begins.length ) <= 2, `${ r.drawnFrames } of ${ begins.length }` );
 	assert.equal( r.main, 'gpu' );
+
+} );
+
+// Firefox lets about two WebGL pictures wait by itself. Held back as well, the game reacted up to one picture later: 80 -> 122 ms.
+
+test( 'leaves WebGL games in Firefox alone, but not WebGPU games', async () => {
+
+	for ( const [ like, webgpu, isHeldBack ] of [ [ 'chrome', false, true ], [ 'safari', false, true ], [ 'firefox', false, false ], [ 'firefox', true, true ] ] ) {
+
+		browser = fakeBrowser( { refresh: 1000 / 60, ahead: 8, like } );
+		browser.cost.pixels = 45;
+		pacing = paceFrames();
+		browser.play( ( i, gl ) => { if ( webgpu ) browser.device.queue.submit( [ {} ] ); else gl.drawArrays( 4, 0, 3 ); } );
+		await browser.run( 3000 );
+		assert.equal( pacing.skipped > 20, isHeldBack, `${ like }, ${ webgpu ? 'WebGPU' : 'WebGL' }: ${ pacing.skipped } times` );
+		if ( isHeldBack === false ) assert.equal( pacing.skipped, 0 );
+		pacing.stop();
+		browser.close();
+
+	}
 
 } );

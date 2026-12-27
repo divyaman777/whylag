@@ -371,7 +371,7 @@ test( 'a frame limit in the code stays in all steps, and then nothing else is bl
 		const r = await run( { options: { like }, cost: { pixels: 0.5 }, elements, frame: ( i, gl ) => { if ( browser.time < next ) return; next = browser.time + 45; for ( let k = 0; k < 10; k ++ ) gl.drawElements( 4, 300, 0, 0 ); } } );
 		assert.equal( r.main, null, r.text );
 		near( r.withoutPictureMs, 50, 1, 'no new picture' );
-		assert.match( r.text, /For \d+% of the time neither the page nor the GPU had anything to do for the game\. It was not faster without a new picture either\. Look for a frame limit in the code, in the browser or of the screen\.$/ );
+		assert.match( r.text, /For at least \d+% of the time neither the page nor the GPU had anything to do for the game\. It was not faster without a new picture either\. Look for a frame limit in the code, in the browser or of the screen\.$/ );
 		scope.stop();
 		browser.close();
 
@@ -477,7 +477,7 @@ test( 'judge: when neither the page nor the GPU has anything to do', () => {
 	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 78, gpuMs: [ 13, 12, 8 ], withoutGpuMs: 78, limited: false }, FREE = /Look for a frame limit in the code, in the browser or of the screen\.$/;
 	const free = judge( { ...base, gpuShare: 0.05, idleShare: 0.6 } );
 	assert.equal( free.main, null );
-	assert.match( free.text, /So the GPU is not what limits this game right now\. For 60% of the time neither the page nor the GPU had anything to do for the game\. / );
+	assert.match( free.text, /So the GPU is not what limits this game right now\. For at least 60% of the time neither the page nor the GPU had anything to do for the game\. / );
 	assert.match( free.text, FREE );
 	assert.doesNotMatch( free.text, /new picture/ );
 	assert.match( judge( { ...base, gpuShare: 0.05, idleShare: 0.6, withoutPictureMs: 77 } ).text, /It was not faster without a new picture either\. Look for a frame limit/ );
@@ -485,13 +485,13 @@ test( 'judge: when neither the page nor the GPU has anything to do', () => {
 
 	// The recorder has seen that the GPU matters, but nothing that was left out helps
 
-	assert.match( judge( { ...base, gpuShare: 0.5, idleShare: 0.4 } ).text, /None of these alone makes a noticeable difference\. For 40% of the time neither/ );
+	assert.match( judge( { ...base, gpuShare: 0.5, idleShare: 0.4 } ).text, /None of these alone makes a noticeable difference\. For at least 40% of the time neither/ );
 
 	// A frame limit is still there when the GPU has less to do
 
 	const more = { ...base, oneTriangleMs: 62, withoutGpuMs: 62 };
 	assert.equal( judge( { ...more, gpuShare: 0.05, idleShare: 0.6 } ).main, 'geometry' ); // it was measured
-	assert.match( judge( { ...more, idleAfter: 0.7 } ).text, /something other than the GPU is the limit, at 62 ms, and for 70% of that time neither the page nor the GPU has anything to do for the game\. Look for a frame limit/ );
+	assert.match( judge( { ...more, idleAfter: 0.7 } ).text, /something other than the GPU is the limit, at 62 ms, and for at least 70% of that time neither the page nor the GPU has anything to do for the game\. Look for a frame limit/ );
 	assert.match( judge( more ).text, /something other than the GPU is the limit, at 62 ms\.$/ );
 
 } );

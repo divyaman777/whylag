@@ -276,7 +276,7 @@ test( 'pictures that pile up are a slow GPU, although no frame is slow', () => {
 test( 'advises paceFrames() for old pictures, but not if shaders are the reason', () => {
 
 	const late = ( more ) => describe( report( Array.from( { length: 20 }, () => frame( { dt: 60, waited: 55, busy: 58, behind: true, drew: true, marked: true, finished: 1, lag: 180, ...more } ) ) ) );
-	assert.match( late( {} ), /180 ms after the page has ordered it. That is how late the player sees a key press. paceFrames\(\) can shorten this\./ );
+	assert.match( late( {} ), /180 ms after the page has ordered it. That is how late the player sees a key press. paceFrames\(\) can shorten this, except for WebGL in Firefox\./ );
 	assert.match( late( { building: 50 } ), /180 ms after the page has ordered it. That is how late the player sees a key press.$/m );
 
 } );

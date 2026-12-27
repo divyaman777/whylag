@@ -96,7 +96,7 @@ return { originalOf, nativeOf, createPatches };
 
 } )();
 
-const { isHolding, paceFrames } = ( () => {
+const { isHolding, paceFrames, holdLoops } = ( () => {
 
 /**
  * paceFrames() - keeps the GPU queue short, so that the game reacts quickly and does not freeze in bursts when the GPU is too slow.
@@ -108,8 +108,10 @@ const { isHolding, paceFrames } = ( () => {
  * holds the game loop back while enough drawn frames are unfinished, and lets it go on as soon as the GPU has finished one. It does not make
  * the GPU faster, and it does not make it wait: if the browser tells late that a frame is finished, one more may wait.
  *
- * Uses only standard functions: fenceSync in WebGL 2, queue.onSubmittedWorkDone in WebGPU. In WebGL 1 it does nothing. Only loops that draw
- * are held back.
+ * Uses only standard functions: fenceSync in WebGL 2, queue.onSubmittedWorkDone in WebGPU. Only loops that draw are held back.
+ *
+ * It does nothing in WebGL 1, and for WebGL games in Firefox. There, only about two pictures wait anyway. When the loop was held back as well, the
+ * time until a picture was finished stayed the same or grew by up to one picture.
  *
  * @param {Object} [options]
  * @param {number} [options.maxFrames=3] - Frames that may wait for the GPU at most. While two are enough to keep it busy, it is two.
@@ -125,7 +127,13 @@ const running = new Set(); // for each paceFrames(): the function that decides a
 /** Are the game loops held back at this refresh of the screen? Then their frame is not over yet. */
 const isHolding = ( time ) => { let held = false; for ( const isHeld of running ) if ( isHeld( time ) ) held = true; return held; };
 
-function paceFrames( { maxFrames = 3 } = {} ) {
+function paceFrames( { maxFrames = 3 } = {} ) { return holdLoops( maxFrames ); }
+
+/**
+ * The same for testGpu(). It gives the browser no new picture for a while, and nobody has checked whether Firefox still lets only two wait then. So
+ * it holds WebGL games back there as well (`everywhere`).
+ */
+function holdLoops( maxFrames, everywhere = false ) {
 
 	const root = globalThis, { replace, restore } = createPatches(), now = () => performance.now(), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' );
 	const most = Math.max( 1, maxFrames ), waiting = [], drawing = new WeakSet(), held = new Map(); // held: number of a call that waits for the GPU -> the browser's new number for it, and what to do
@@ -139,10 +147,10 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 	// Firefox before version 164 tells only with the next submit(), or up to 100 ms late, that the GPU has finished. Empty ones help.
 
-	const sleepy = Number( /Firefox\/(\d+)/.exec( root.navigator?.userAgent )?.[ 1 ] ) < 164, submit = originalOf( root.GPUQueue?.prototype, 'submit' );
+	const firefox = Number( /Firefox\/(\d+)/.exec( root.navigator?.userAgent )?.[ 1 ] ), sleepy = firefox < 164, submit = originalOf( root.GPUQueue?.prototype, 'submit' );
 
 	const draws = ( original ) => function () { const result = original.apply( this, arguments ); used.add( this ); return result; }; // not if the browser refuses the call
-	const G = root.WebGL2RenderingContext?.prototype;
+	const G = firefox > 0 && everywhere === false ? undefined : root.WebGL2RenderingContext?.prototype;
 	for ( const name of [ 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements', 'clear', 'blitFramebuffer' ] ) replace( G, name, draws );
 	replace( root.GPUQueue?.prototype, 'submit', draws );
 
@@ -342,7 +350,7 @@ function paceFrames( { maxFrames = 3 } = {} ) {
 
 }
 
-return { isHolding, paceFrames };
+return { isHolding, paceFrames, holdLoops };
 
 } )();
 
@@ -1148,7 +1156,7 @@ function describe( r ) {
 	if ( r.otherCauses.length > 0 ) lines.push( `${ r.steady === false ? 'Even without these, it would run at only' : r.slowFrames > 0 ? 'The main problem is not the few slow frames. Without them it would still run at only' : 'It runs steadily, but only at' } ${ ( 1000 / r.otherFrameMs ).toFixed( 0 ) } frames per second.` );
 	list( r.otherCauses, 'the usual frames', r.otherFrameMs );
 	if ( r.steady ) list( r.causes, 'the few slow frames', r.slowMs / r.slowFrames );
-	if ( r.late === false && r.gpuLagMs > 100 ) lines.push( `The GPU finishes a picture ${ Math.round( r.gpuLagMs ) } ms after the page has ordered it. That is how late the player sees a key press.${ r.main === 'shader' || r.main === 'building' ? '' : ' paceFrames() can shorten this.' }` );
+	if ( r.late === false && r.gpuLagMs > 100 ) lines.push( `The GPU finishes a picture ${ Math.round( r.gpuLagMs ) } ms after the page has ordered it. That is how late the player sees a key press.${ r.main === 'shader' || r.main === 'building' ? '' : ' paceFrames() can shorten this, except for WebGL in Firefox.' }` );
 	if ( r.gpuTest !== null ) lines.push( r.gpuTest.text );
 
 	lines.push( `Usual frame: ${ count( r.drawCalls ) } draw calls${ r.objects > r.drawCalls ? ` for ${ count( r.objects ) } objects` : '' }, ${ count( r.vertices ) } vertices. Most data in one frame: ${ r.mostUploadedMiB.toFixed( 1 ) } MiB. Shaders built: ${ r.shadersBuilt }${ r.shadersBuiltTwice > 0 ? `, ${ r.shadersBuiltTwice } of them with a text that had been built before` : '' }.` );
@@ -1331,7 +1339,7 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, lo
 			limit( gl );
 			if ( feedback.has( gl ) ) kept ++;
 			if ( feedback.has( gl ) || step === 'noPixels' ) return original.apply( this, arguments );
-			if ( step === 'noPicture' ) { wish(); if ( gl !== this ) gl.clear( 0 ); return; } // paceFrames() does not see the functions of extensions. The browser gets neither of them
+			if ( step === 'noPicture' ) { wish(); if ( gl !== this ) gl.clear( 0 ); return; } // holdLoops() does not see the functions of extensions. The browser gets neither of them
 			if ( step === 'noDraws' && hasDrawn ) return; // one stays: the recorder counts only frames in which something is drawn
 			hasDrawn = true;
 			return original.apply( this, less( arguments, places ) );
@@ -1448,7 +1456,7 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, lo
 		// A browser holds a game back if the pictures come too fast for the GPU. Without pictures nobody would, and compute shaders or new data could
 		// pile up for many seconds.
 
-		const pacing = name === 'noPicture' ? paceFrames( { maxFrames: 2 } ) : null;
+		const pacing = name === 'noPicture' ? holdLoops( 2, true ) : null;
 
 		try {
 
@@ -1520,7 +1528,8 @@ async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, lo
 	const stillMatters = ( lists ) => { const list = lists.flat(), ms = average( lists.map( pace ) ); return isLimit( list ) || ms - average( list.map( without ) ) > NOTICEABLE * ms; };
 	const isKnown = () => steps.oneTriangle.flat().every( ( f ) => f.blind ) === false;
 
-	// The part of the frames in which nothing was busy, and in which the page had to wait for whatever it was
+	// The part of the frames in which nothing was busy, at least: a game that limits itself by skipping frames has more free time, because only those
+	// that draw are in these lists. And the part in which the page had to wait for whatever it was.
 
 	const free = ( list ) => average( list.map( ( f ) => f.idle ) ) / average( list.map( ( f ) => f.dt ) );
 	const waits = ( list ) => average( list.map( ( f ) => { const { gpu, building, idle } = split( f ); return gpu + building + idle; } ) ) / average( list.map( ( f ) => f.dt ) );
@@ -1670,7 +1679,7 @@ function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangle
 	};
 
 	const reason = `${ withoutPictureMs === null ? '' : 'It was not faster without a new picture either. ' }Look for a frame limit in the code, in the browser or of the screen.`;
-	const free = gpuMs !== null && idleShare >= NOTICEABLE ? ` For ${ percent( idleShare ) } of the time neither the page nor the GPU had anything to do for the game. ${ reason }` : '';
+	const free = gpuMs !== null && idleShare >= NOTICEABLE ? ` For at least ${ percent( idleShare ) } of the time neither the page nor the GPU had anything to do for the game. ${ reason }` : '';
 	const nothing = frameMs <= low ? `This game runs at ${ count( 1000 / frameMs ) } pictures per second, so the GPU is fast enough.`
 		: unclear ? 'The times change so much from one round to the next that this test cannot tell. Either the game does very different things at the moment, or something else keeps the graphics chip busy, for example another page or another program. Try it again in a quiet scene.'
 			: gpuShare < NOTICEABLE ? `So the GPU is not what limits this game right now.${ free }`
@@ -1680,7 +1689,7 @@ function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangle
 	// What is the limit when that has been solved?
 
 	const next = main === null || main === 'effects' || main === 'compositing' ? '' : share( html ) >= NOTICEABLE ? ` The HTML effects of the page cost ${ ms( html ) } ms as well: ${ effects }.`
-		: gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do for the game. ${ reason }` : '.' }` : '';
+		: gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for at least ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do for the game. ${ reason }` : '.' }` : '';
 	const text = `GPU test: a picture takes ${ ms( frameMs ) } ms, ${ withoutEffectsMs === null ? '' : `${ ms( withoutEffectsMs ) } ms without HTML effects, ` }${ ms( withoutPixelsMs ) } ms without pixels, and ${ ms( oneTriangleMs ) } ms with only one triangle per draw call. ${ main === null ? nothing : advice[ main ] }${ next }`;
 
 	return { frameMs, withoutEffectsMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, withoutPictureMs, main, unclear, shares, text };

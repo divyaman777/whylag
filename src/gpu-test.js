@@ -13,7 +13,7 @@ import { createPatches, nativeOf } from './patches.js';
 import { GL_DRAWS, GL_MULTI_DRAWS } from './draw-calls.js';
 import { findEffects, nameEffects, switchOff } from './effects.js';
 import { findStops, savings, split } from './explain.js';
-import { paceFrames } from './pace.js';
+import { holdLoops } from './pace.js';
 
 const SCISSOR_BOX = 0x0C10, SCISSOR_TEST = 0x0C11;
 const OTHERS = [ 'clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer' ];
@@ -100,7 +100,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 			limit( gl );
 			if ( feedback.has( gl ) ) kept ++;
 			if ( feedback.has( gl ) || step === 'noPixels' ) return original.apply( this, arguments );
-			if ( step === 'noPicture' ) { wish(); if ( gl !== this ) gl.clear( 0 ); return; } // paceFrames() does not see the functions of extensions. The browser gets neither of them
+			if ( step === 'noPicture' ) { wish(); if ( gl !== this ) gl.clear( 0 ); return; } // holdLoops() does not see the functions of extensions. The browser gets neither of them
 			if ( step === 'noDraws' && hasDrawn ) return; // one stays: the recorder counts only frames in which something is drawn
 			hasDrawn = true;
 			return original.apply( this, less( arguments, places ) );
@@ -217,7 +217,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 		// A browser holds a game back if the pictures come too fast for the GPU. Without pictures nobody would, and compute shaders or new data could
 		// pile up for many seconds.
 
-		const pacing = name === 'noPicture' ? paceFrames( { maxFrames: 2 } ) : null;
+		const pacing = name === 'noPicture' ? holdLoops( 2, true ) : null;
 
 		try {
 
@@ -289,7 +289,8 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	const stillMatters = ( lists ) => { const list = lists.flat(), ms = average( lists.map( pace ) ); return isLimit( list ) || ms - average( list.map( without ) ) > NOTICEABLE * ms; };
 	const isKnown = () => steps.oneTriangle.flat().every( ( f ) => f.blind ) === false;
 
-	// The part of the frames in which nothing was busy, and in which the page had to wait for whatever it was
+	// The part of the frames in which nothing was busy, at least: a game that limits itself by skipping frames has more free time, because only those
+	// that draw are in these lists. And the part in which the page had to wait for whatever it was.
 
 	const free = ( list ) => average( list.map( ( f ) => f.idle ) ) / average( list.map( ( f ) => f.dt ) );
 	const waits = ( list ) => average( list.map( ( f ) => { const { gpu, building, idle } = split( f ); return gpu + building + idle; } ) ) / average( list.map( ( f ) => f.dt ) );
@@ -439,7 +440,7 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 	};
 
 	const reason = `${ withoutPictureMs === null ? '' : 'It was not faster without a new picture either. ' }Look for a frame limit in the code, in the browser or of the screen.`;
-	const free = gpuMs !== null && idleShare >= NOTICEABLE ? ` For ${ percent( idleShare ) } of the time neither the page nor the GPU had anything to do for the game. ${ reason }` : '';
+	const free = gpuMs !== null && idleShare >= NOTICEABLE ? ` For at least ${ percent( idleShare ) } of the time neither the page nor the GPU had anything to do for the game. ${ reason }` : '';
 	const nothing = frameMs <= low ? `This game runs at ${ count( 1000 / frameMs ) } pictures per second, so the GPU is fast enough.`
 		: unclear ? 'The times change so much from one round to the next that this test cannot tell. Either the game does very different things at the moment, or something else keeps the graphics chip busy, for example another page or another program. Try it again in a quiet scene.'
 			: gpuShare < NOTICEABLE ? `So the GPU is not what limits this game right now.${ free }`
@@ -449,7 +450,7 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 	// What is the limit when that has been solved?
 
 	const next = main === null || main === 'effects' || main === 'compositing' ? '' : share( html ) >= NOTICEABLE ? ` The HTML effects of the page cost ${ ms( html ) } ms as well: ${ effects }.`
-		: gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do for the game. ${ reason }` : '.' }` : '';
+		: gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for at least ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do for the game. ${ reason }` : '.' }` : '';
 	const text = `GPU test: a picture takes ${ ms( frameMs ) } ms, ${ withoutEffectsMs === null ? '' : `${ ms( withoutEffectsMs ) } ms without HTML effects, ` }${ ms( withoutPixelsMs ) } ms without pixels, and ${ ms( oneTriangleMs ) } ms with only one triangle per draw call. ${ main === null ? nothing : advice[ main ] }${ next }`;
 
 	return { frameMs, withoutEffectsMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, withoutPictureMs, main, unclear, shares, text };

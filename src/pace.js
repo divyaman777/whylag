@@ -8,8 +8,10 @@
  * holds the game loop back while enough drawn frames are unfinished, and lets it go on as soon as the GPU has finished one. It does not make
  * the GPU faster, and it does not make it wait: if the browser tells late that a frame is finished, one more may wait.
  *
- * Uses only standard functions: fenceSync in WebGL 2, queue.onSubmittedWorkDone in WebGPU. In WebGL 1 it does nothing. Only loops that draw
- * are held back.
+ * Uses only standard functions: fenceSync in WebGL 2, queue.onSubmittedWorkDone in WebGPU. Only loops that draw are held back.
+ *
+ * It does nothing in WebGL 1, and for WebGL games in Firefox. There, only about two pictures wait anyway. When the loop was held back as well, the
+ * time until a picture was finished stayed the same or grew by up to one picture.
  *
  * @param {Object} [options]
  * @param {number} [options.maxFrames=3] - Frames that may wait for the GPU at most. While two are enough to keep it busy, it is two.
@@ -26,7 +28,13 @@ const running = new Set(); // for each paceFrames(): the function that decides a
 /** Are the game loops held back at this refresh of the screen? Then their frame is not over yet. */
 export const isHolding = ( time ) => { let held = false; for ( const isHeld of running ) if ( isHeld( time ) ) held = true; return held; };
 
-export function paceFrames( { maxFrames = 3 } = {} ) {
+export function paceFrames( { maxFrames = 3 } = {} ) { return holdLoops( maxFrames ); }
+
+/**
+ * The same for testGpu(). It gives the browser no new picture for a while, and nobody has checked whether Firefox still lets only two wait then. So
+ * it holds WebGL games back there as well (`everywhere`).
+ */
+export function holdLoops( maxFrames, everywhere = false ) {
 
 	const root = globalThis, { replace, restore } = createPatches(), now = () => performance.now(), later = nativeOf( 'setTimeout' ), soon = nativeOf( 'queueMicrotask' );
 	const most = Math.max( 1, maxFrames ), waiting = [], drawing = new WeakSet(), held = new Map(); // held: number of a call that waits for the GPU -> the browser's new number for it, and what to do
@@ -40,10 +48,10 @@ export function paceFrames( { maxFrames = 3 } = {} ) {
 
 	// Firefox before version 164 tells only with the next submit(), or up to 100 ms late, that the GPU has finished. Empty ones help.
 
-	const sleepy = Number( /Firefox\/(\d+)/.exec( root.navigator?.userAgent )?.[ 1 ] ) < 164, submit = originalOf( root.GPUQueue?.prototype, 'submit' );
+	const firefox = Number( /Firefox\/(\d+)/.exec( root.navigator?.userAgent )?.[ 1 ] ), sleepy = firefox < 164, submit = originalOf( root.GPUQueue?.prototype, 'submit' );
 
 	const draws = ( original ) => function () { const result = original.apply( this, arguments ); used.add( this ); return result; }; // not if the browser refuses the call
-	const G = root.WebGL2RenderingContext?.prototype;
+	const G = firefox > 0 && everywhere === false ? undefined : root.WebGL2RenderingContext?.prototype;
 	for ( const name of [ 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements', 'clear', 'blitFramebuffer' ] ) replace( G, name, draws );
 	replace( root.GPUQueue?.prototype, 'submit', draws );
 

@@ -101,6 +101,8 @@ const run = ( ms, script, load ) => new Promise( ( resolve ) => {
 const games = { 'the GPU is the limit': [ 1, 1, 1.3, 6 ], 'the page is the limit': [ 45, 0.1, 1.2, 3 ], 'the page is the limit, 20 ms': [ 20, 0.1, 1, 3 ], 'the page is the limit, the GPU nearly': [ 30, 0.4, 1.2, 3 ] };
 const out = [], measured = {};
 
+const isLeftAlone = query.get( 'api' ) !== 'webgpu' && /Firefox/.test( navigator.userAgent ); // paceFrames() does nothing there, so more may wait now and then
+
 for ( const [ name, [ script, part, seconds, pairs ] ] of Object.entries( games ) ) {
 
 	// Graphics chips change their speed all the time: here the same load took between 30 and 46 ms. So each round with paceFrames() is compared only with
@@ -121,7 +123,7 @@ for ( const [ name, [ script, part, seconds, pairs ] ] of Object.entries( games 
 	const paced = rounds.filter( ( r ) => r.isPaced ), without = rounds.filter( ( r ) => r.isPaced === false ), of = ( list, key ) => middle( list.map( ( r ) => r[ key ] ) );
 	const ratio = ( key ) => middle( without.map( ( r, i ) => paced[ i ][ key ] / r[ key ] ) ), frames = ratio( 'frameMs' ), delay = ratio( 'delayMs' ), most = Math.max( ...paced.map( ( r ) => r.mostWaiting ) ), before = of( without, 'frameMs' );
 	measured[ name ] = { without, paced, skipped };
-	out.push( { name, ok: ( frames - 1 ) * before <= 0.05 * before + 0.5 && ( script > 10 || ( delay <= 1.1 && most <= 3 ) ), top: `a picture every ${ before } ms without, ${ of( paced, 'frameMs' ) } ms with; seen after ${ of( without, 'delayMs' ) } ms without, ${ of( paced, 'delayMs' ) } ms with; in pairs: time per picture x ${ frames.toFixed( 2 ) }, delay x ${ delay.toFixed( 2 ) }`, share: 0 } );
+	out.push( { name, ok: ( frames - 1 ) * before <= 0.05 * before + 0.5 && ( script > 10 || ( delay <= 1.1 && ( most <= 3 || isLeftAlone ) ) ), top: `a picture every ${ before } ms without, ${ of( paced, 'frameMs' ) } ms with; seen after ${ of( without, 'delayMs' ) } ms without, ${ of( paced, 'delayMs' ) } ms with; in pairs: time per picture x ${ frames.toFixed( 2 ) }, delay x ${ delay.toFixed( 2 ) }`, share: 0 } );
 
 }
 

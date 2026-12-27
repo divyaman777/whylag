@@ -282,6 +282,21 @@ test( 'tells about shaders that are built at a draw call if a single picture tak
 
 } );
 
+// Firefox draws HTML effects over a game by itself. Measured with 32 blurred layers: all frames took 80 to 90 ms. For the game's own fences, a picture was
+// ready after 8 to 14 ms, but after 82 to 90 ms if they came behind the effects.
+
+test( 'a picture is not special if the frames around it were just as long', async () => {
+
+	start( { like: 'firefox', ahead: 2, refresh: 6 } );
+	browser.cost.pixels = 10;
+	browser.play( ( i, gl ) => { const isSeen = i % 40 >= 34; browser.cost.page = isSeen ? 70 : 0; browser.cost.hidden = isSeen ? 0 : 80; browser.busy( 1 ); triangle( gl ); } );
+	await browser.run( 9000 );
+	const { frames, slowFrames, causes, otherCauses } = scope.report();
+	assert.ok( slowFrames > 0.9 * frames && causes.length > 1, says() );
+	for ( const { hint } of [ ...causes, ...otherCauses ] ) assert.doesNotMatch( hint, /single pictures/, says() );
+
+} );
+
 test( 'one very heavy picture is the reason, and not the question that waits for it as in all the others', async () => {
 
 	for ( const like of [ 'chrome', 'firefox', 'safari' ] ) {

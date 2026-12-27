@@ -13,8 +13,8 @@ export const CAUSES = {
 	read: [ 'The page read pixels back or asked the GPU, and waited for the answer', 'Avoid readPixels, getError, finish and getBufferSubData during play. Read through a pixel buffer and a fence.' ],
 	upload: [ 'Copying data to the GPU', 'Upload less per frame: spread loading over frames, compress textures, update only what changed.' ],
 	script: [ 'The page\'s own JavaScript', 'Record a CPU profile: game logic, scene updates, many separate objects or shader text generation take too long.' ],
-	gpu: [ 'The GPU could not keep up', 'Draw fewer pixels (render scale, multisampling, effects), less geometry or fewer draw calls. testGpu() measures which of them matters.' ],
-	idle: [ 'Nothing was busy: the page and the GPU waited for the next picture', 'The browser, the screen or the game itself limits the frame rate: battery saver, a slow screen, a frame limit in the code, or HTML effects over the game such as backdrop-filter, which Firefox draws by itself. Safari shows only 30 pictures per second in low power mode, and in a page that is embedded in another site until somebody clicks. If the page needs only slightly more time than one refresh of the screen, a small saving is enough.' ],
+	gpu: [ 'The GPU could not keep up', 'Draw fewer pixels (render scale, multisampling, effects), less geometry or fewer draw calls, and no HTML effects such as backdrop-filter over the game. testGpu() measures which of them matters.' ],
+	idle: [ 'Nothing was busy with the game: the page and the GPU waited for the next picture', 'The browser, the screen or the game itself limits the frame rate: battery saver, a slow screen, a frame limit in the code, or HTML effects over the game such as backdrop-filter. testGpu() tells whether it is the effects. Safari shows only 30 pictures per second in low power mode, and in a page that is embedded in another site until somebody clicks. If the page needs only slightly more time than one refresh of the screen, a small saving is enough.' ],
 	outside: [ 'The page was busy outside its frame function', 'Look at timers, events, loading, decoding, garbage collection and page layout, or at other programs on the computer.' ]
 };
 
@@ -199,8 +199,11 @@ export function findExtras( frames, now, before = 0 ) {
 	pictures.forEach( ( { f, from, until }, k ) => {
 
 		if ( until - from < SINGLE_MS || isSpecial( f ) ) return;
-		const usual = around( pictures, k, ( x ) => isScene( x.f, f ) ? true : undefined, ( x ) => x.until - x.from );
-		if ( usual !== null && until - from > SINGLE * usual ) for ( const x of during( from, until ) ) x.single = true;
+		const usual = ( length ) => around( pictures, k, ( x ) => isScene( x.f, f ) ? true : undefined, length ), ms = usual( ( x ) => x.until - x.from ), waited = during( from, until );
+
+		// If no frame had to wait longer than all the others, only the news was different.
+
+		if ( ms !== null && until - from > SINGLE * ms && waited.some( ( x ) => x.dt > 2 * usual( ( y ) => y.f.dt ) ) ) for ( const x of waited ) x.single = true;
 
 	} );
 

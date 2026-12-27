@@ -9,8 +9,8 @@ p { position: fixed; inset: 0; margin: 0; -webkit-backdrop-filter: blur( 24px );
 <canvas id="canvas" width="1280" height="720"></canvas>
 <div id="layers"></div>
 <script type="module">
-// Checks testGpu() on this computer's graphics chip: a game with too many pixels, with too many vertices, with too many draw calls, and with HTML
-// effects over it.
+// Checks testGpu() on this computer's graphics chip: a game with too many pixels, with too many vertices, with too many draw calls, with a frame
+// limit in its code, and with HTML effects over it.
 // ?api=webgpu tests WebGPU. The window has to be visible.
 
 import { diagnose } from '../src/diagnose.js';
@@ -131,47 +131,59 @@ if ( webgpu ) {
 
 const layers = document.getElementById( 'layers' );
 
+const pace = ( frame ) => new Promise( ( resolve ) => {
+
+	const times = [], loop = ( t ) => { frame(); times.push( t ); if ( times.length < 40 && t - times[ 0 ] < 1500 ) { requestAnimationFrame( loop ); return; } const steady = times.slice( times.length >> 1 ); resolve( ( steady.at( - 1 ) - steady[ 0 ] ) / ( steady.length - 1 ) ); };
+	requestAnimationFrame( loop );
+
+} );
+
 const cover = async ( frame ) => {
 
-	for ( let n = 2; n <= 128; n *= 2 ) {
-
-		layers.innerHTML = '<p></p>'.repeat( n );
-		const times = [];
-		await new Promise( ( resolve ) => { const loop = ( t ) => { frame(); times.push( t ); if ( times.length < 40 && t - times[ 0 ] < 1500 ) requestAnimationFrame( loop ); else resolve(); }; requestAnimationFrame( loop ); } );
-		const steady = times.slice( times.length >> 1 );
-		if ( ( steady.at( - 1 ) - steady[ 0 ] ) / ( steady.length - 1 ) > 40 ) return n;
-
-	}
-
+	for ( let n = 2; n <= 128; n *= 2 ) { layers.innerHTML = '<p></p>'.repeat( n ); if ( await pace( frame ) > 40 ) return n; }
 	return 0; // too fast for this
 
 };
 
 await measureScreen( () => pixels( 1 ) );
-const scope = diagnose(), out = [];
-const cases = { pixels: [ pixels, 32, 40000 ], geometry: [ vertices, 1e6, webgpu ? 4e9 : 2e9 ], commands: [ objects, 500, 200000 ], 'JavaScript, not the GPU': [ () => { pixels( 1 ); busy( 40 ); }, 1, 1 ], ...others, 'HTML effects': [ () => pixels( 8 ), 0, 0, 'other', /backdrop-filter/ ] };
+const scope = diagnose(), out = [], glass = /The HTML effects of the page cost the most: without them, a picture takes .*: \d+ × p \(backdrop-filter\)\.$/;
+let next = 0, number = 0;
+
+const cases = {
+	pixels: [ pixels, 32, 40000 ],
+	geometry: [ vertices, 1e6, webgpu ? 4e9 : 2e9 ],
+	commands: [ objects, 500, 200000 ],
+	'JavaScript, not the GPU': [ () => { pixels( 1 ); busy( 40 ); }, 1, 1 ],
+	'a frame limit in the code': [ () => { if ( performance.now() < next ) return; next = performance.now() + 45; pixels( 8 ); }, 1, 1, null, /Look for a frame limit in the code/ ],
+	...others,
+	'HTML effects': [ () => pixels( 8 ), 0, 0, 'effects', glass ],
+	'HTML effects that change': [ () => { pixels( 8 ); if ( layers.lastElementChild ) layers.lastElementChild.textContent = ++ number; }, 0, 0, 'effects', glass ] // like the points of a player
+};
 
 for ( const [ name, [ frame, start, most, answer = name, says = /^/ ] ] of Object.entries( cases ) ) {
 
 	const load = most === 0 ? await cover( frame ) : most === 1 ? 1 : queue !== null ? await calibrateQueue( queue, frame, start, 40, most ) : await calibrate( frame, start, 40, most );
 	if ( load === 0 ) { out.push( { name, ok: true, skipped: 'this computer is too fast' } ); layers.innerHTML = ''; continue; }
+	const before = most === 0 ? await pace( frame ) : 0;
 	let on = true;
 	const loop = () => { frame( load ); if ( on ) requestAnimationFrame( loop ); };
 	requestAnimationFrame( loop );
 	await wait( 300 );
 	scope.reset();
 	await wait( 700 );
-	const { main, usualFrameMs, otherCauses } = scope.report(), test = await scope.testGpu();
+	const { main, usualFrameMs } = scope.report(), test = await scope.testGpu();
 	on = false;
 	layers.innerHTML = '';
 	if ( queue !== null ) await finished( queue );
 	await wait( 300 );
 
-	// Many draw calls also keep JavaScript busy. If that is the limit, the test has to say so. And Firefox draws HTML effects in a way that nobody sees
-	// anything busy. Then the advice of the recorder has to name them.
+	// Many draw calls also keep JavaScript busy. If that is the limit, the test has to say so. And what the effects really cost is known, because they are
+	// gone now.
 
-	const ok = most === 1 ? test.main === null : ( test.main === answer && says.test( test.text ) ) || ( name === 'commands' && test.main === null && main !== 'gpu' ) || ( most === 0 && test.main === null && main === 'idle' && says.test( otherCauses[ 0 ].hint ) );
-	out.push( { name, ok, top: test.main, share: + ( test.shares[ test.main ] || 0 ).toFixed( 2 ), load, recorder: main, usualFrameMs: + usualFrameMs.toFixed( 1 ), text: test.text } );
+	const real = most === 0 ? 1 - await pace( frame ) / before : null, share = test.shares[ test.main ] ?? 0;
+	const ok = most === 1 ? test.main === null && ( answer !== null || says.test( test.text ) ) : ( test.main === answer && says.test( test.text ) && ( real === null || Math.abs( share - real ) < 0.2 ) ) || ( name === 'commands' && test.main === null && main !== 'gpu' );
+	const { text, shares, unclear, ...times } = test, short = ( list ) => Object.fromEntries( Object.entries( list ).map( ( [ key, x ] ) => [ key, typeof x === 'number' ? + x.toFixed( 2 ) : x ] ) );
+	out.push( { name, ok, top: test.main, share: + share.toFixed( 2 ), real: real === null ? undefined : + real.toFixed( 2 ), load, recorder: main, usualFrameMs: + usualFrameMs.toFixed( 1 ), unclear, text, ...short( times ), shares: short( shares ) } );
 
 }
 

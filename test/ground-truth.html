@@ -1,0 +1,33 @@
+<!doctype html><meta charset=utf-8><title>stutterscope ground truth</title><style>body{margin:0;background:#222}canvas{width:100vw;height:100vh;display:block}</style><canvas id=c></canvas>
+<script type=module>
+// Creates one known problem at a time and checks that diagnose() names it. ?tag=x&observe=0 (without the tool, to measure its cost)
+import { diagnose } from '../src/diagnose.js';
+const P=new URLSearchParams(location.search),observe=P.get('observe')!=='0',scope=observe?diagnose({slow:35}):null,raf=window.requestAnimationFrame.bind(window);
+const cv=document.getElementById('c');cv.width=1280;cv.height=720;const gl=cv.getContext('webgl2',{antialias:false});let seed=Math.random();
+const make=(fs)=>{const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,'#version 300 es\nvoid main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}'],[gl.FRAGMENT_SHADER,fs]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);gl.attachShader(p,h)}gl.linkProgram(p);return p};
+const load=make('#version 300 es\nprecision highp float;uniform int n;out vec4 o;void main(){float a=gl_FragCoord.x*.01;for(int i=0;i<n;i++)a=sin(a+gl_FragCoord.y);o=vec4(a,.2,.3,1);}'),un=gl.getUniformLocation(load,'n');
+const big=()=>{seed+=.37;let s='#version 300 es\nprecision highp float;out vec4 o;void main(){vec4 v=gl_FragCoord*.01;';for(let i=0;i<260;i++)s+=`v=v.yzwx*${(1+(seed*i)%1).toFixed(5)}+sin(v*${(seed+i*.01).toFixed(5)})+cos(v.zxyw+${(i*.013).toFixed(4)});`;return s+'o=v;}'};
+const draw=(n)=>{gl.useProgram(load);gl.uniform1i(un,n);gl.drawArrays(gl.TRIANGLES,0,3)},busy=ms=>{const t=performance.now();while(performance.now()-t<ms);};
+const px=new Uint8Array(4),buf=gl.createBuffer();let heavy=64,mib=16,data=new Uint8Array(mib<<20),pending=[];
+const M={ // name: [expected causes, per-frame function]
+ clean:[[],()=>draw(1)],
+ shader:[['shader'],i=>{draw(1);if(i%8===0){const p=make(big());gl.getProgramParameter(p,gl.LINK_STATUS);gl.useProgram(p);gl.drawArrays(gl.TRIANGLES,0,3)}}],
+ building:[['building'],i=>{draw(1);if(i%8===0){pending.push([i,make(big())])}if(pending.length&&i-pending[0][0]>5){gl.useProgram(pending.shift()[1]);gl.drawArrays(gl.TRIANGLES,0,3)}}],
+ read:[['read'],()=>{draw(heavy);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px)}],
+ upload:[['upload'],()=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STREAM_DRAW);draw(1)}],
+ script:[['script'],i=>{draw(1);if(i%6===0)busy(60)}],
+ gpu:[['gpu'],()=>draw(heavy)],
+ outside:[['outside'],i=>{draw(1);if(i%6===0)setTimeout(()=>busy(60),0)}],
+ // Steadily slow. Chrome shows even frames, Firefox a mix of short and long ones, so the answer can be in either part of the report.
+ lowgpu:[['gpu'],()=>draw(low),1],
+ lowscript:[['script'],()=>{draw(1);busy(26)},1]};
+const play=(ms,fn)=>new Promise(r=>{let i=0,t0=0,l=0,d=[];const f=t=>{if(!t0)t0=t;else d.push(t-l);l=t;if(t-t0>ms)return r(d.sort((a,b)=>a-b));fn(i++);requestAnimationFrame(f)};requestAnimationFrame(f)});
+const med=d=>d[d.length>>1],avg=d=>d.reduce((a,b)=>a+b,0)/d.length,rest=(ms=400)=>new Promise(r=>setTimeout(r,ms));const out=[];
+await play(500,()=>draw(1));const one=n=>{const t=performance.now();draw(n);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return performance.now()-t};one(heavy);while(heavy<20000&&Math.min(one(heavy),one(heavy))<40){heavy=Math.round(heavy*1.4);await rest(50)}await rest();
+// The load is checked in real play: what a single measured frame needs depends on the window size and the clock of the GPU.
+for(let k=0;k<10&&med(await play(500,()=>draw(heavy)))<45;k++)heavy=Math.round(heavy*1.25);await rest();
+while(mib<128&&med(await play(300,M.upload[1]))<36){mib*=2;data=new Uint8Array(mib<<20)}await rest();
+const only=P.get('only')?.split(',');let low=Math.round(heavy*.6);for(let k=0;k<12;k++){const a=avg(await play(600,()=>draw(low)));if(a>30)low=Math.round(low*.87);else if(a<24)low=Math.round(low*1.12);else break}await rest();for(const[name,[want,fn,steady]]of Object.entries(M)){if(only&&!only.includes(name))continue;await play(300,()=>draw(1));scope?.reset();const d=await play(3000,fn),r=scope?.report();const list=steady&&r?.otherCauses.length?r.otherCauses:r?.causes,top=list?.[0];
+ out.push({name,want,top:top?.cause??null,share:top?+top.share.toFixed(2):null,second:list?.[1]?.cause??null,ok:!r?null:want.length?top?.cause===want[0]:r.slowFrames<=2,fps:+(1000*d.length/d.reduce((a,b)=>a+b,0)).toFixed(1),median:+med(d).toFixed(1),slow:r?.slowFrames??null,built:r?.shadersBuilt??null,text:scope?.text(),raw:P.has('raw')?scope.frames().map(f=>[f.dt,f.waited,f.lag,f.callback].map(x=>x===null?null:+x.toFixed(1))):undefined});pending=[];await rest()}
+await fetch('/result',{method:'POST',body:JSON.stringify({tag:P.get('tag'),observe,ua:navigator.userAgent.match(/(Firefox|Chrome)\/[\d.]+/)?.[0],visible:document.visibilityState,heavy,mib,out})});document.title='done';
+</script>

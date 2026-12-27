@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>stutterscope details</title><canvas id=c width=64 height=64></canvas>
+<script type=module>
+// Cases that went wrong once. Works in a hidden browser too. ?tag=x
+import { diagnose, paceFrames, showPanel } from '../src/index.js';
+const out=[],check=(name,ok,seen)=>out.push({name,ok:!!ok,top:JSON.stringify(seen)??null,share:0}),rest=ms=>new Promise(r=>setTimeout(r,ms)),busy=ms=>{const t=performance.now();while(performance.now()-t<ms);};
+const usual=window.requestAnimationFrame,draw=WebGL2RenderingContext.prototype.drawArrays,scope=diagnose(),gl=document.getElementById('c').getContext('webgl2');let on=true;
+const loop=()=>{gl.clear(gl.COLOR_BUFFER_BIT);if(on)requestAnimationFrame(loop)};requestAnimationFrame(loop);await rest(500);
+check('second call gives the same recorder',diagnose()===scope);
+scope.reset();await rest(300);setTimeout(()=>busy(120),0);await rest(500);let r=scope.report();check('a 120 ms stall is reported as 120 ms',r.longestFrameMs>=118&&r.longestFrameMs<175,r.longestFrameMs);
+scope.reset();await rest(300);busy(1500);r=scope.report();check('a freeze that is not over yet is reported',r.longestFrameMs>=1490,r.longestFrameMs);
+await rest(300);scope.reset();await rest(100);busy(1300);await rest(300);r=scope.report(1);check('a freeze longer than the time looked back is reported',r.longestFrameMs>=1290,r.longestFrameMs);
+await rest(300);scope.reset();await rest(100);let state='hidden';Object.defineProperty(document,'visibilityState',{get:()=>state,configurable:true});document.dispatchEvent(new Event('visibilitychange'));busy(900);state='visible';document.dispatchEvent(new Event('visibilitychange'));await rest(400);r=scope.report();check('time in a hidden tab is no stutter',r.longestFrameMs<200&&r.frames>5,r.longestFrameMs);delete document.visibilityState;
+scope.reset();await rest(300);r=scope.report();check('names the graphics chip',r.gpu.length>3,r.gpu);
+let slowly=true;const heavy=()=>{busy(26);if(slowly)requestAnimationFrame(heavy)};requestAnimationFrame(heavy);await rest(300);scope.reset();await rest(1200);setTimeout(()=>busy(130),0);await rest(1500);r=scope.report();check('one stutter does not hide that every frame is slow',r.main==='script'&&r.steady&&r.causes[0]?.cause==='outside',[r.main,r.steady,r.causes[0]?.cause]);slowly=false;await rest(200);
+on=false;await rest(200);scope.reset();await rest(400);check('says so when nothing is drawn',/No drawing was seen/.test(scope.text()),scope.text().split('\n')[1]);on=true;requestAnimationFrame(loop);
+const panel=showPanel();check('panel shows text',document.body.lastElementChild.innerText.length>40);panel.close();check('panel can be closed',!document.querySelector('body > div'));
+check('stop() puts everything back',window.requestAnimationFrame===usual&&WebGL2RenderingContext.prototype.drawArrays===draw);
+const p=paceFrames();p.stop();check('paceFrames().stop() puts everything back',window.requestAnimationFrame===usual&&WebGL2RenderingContext.prototype.drawArrays===draw);
+const again=diagnose();check('can be started again',again!==scope&&again.report().frames>=0);again.stop();
+await fetch('/result',{method:'POST',body:JSON.stringify({tag:new URLSearchParams(location.search).get('tag'),ua:navigator.userAgent.match(/(Firefox|Chrome)\/[\d.]+/)?.[0],visible:document.visibilityState,out})});document.title='done';
+</script>

@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>paceFrames test</title><canvas id=c width=1280 height=720></canvas>
+<script type=module>
+// Checks paceFrames(): fewer waiting frames, cancel works, other loops are not held back, stop() restores everything. ?tag=x
+import { paceFrames } from '../src/pace.js';
+const P=new URLSearchParams(location.search),gl=document.getElementById('c').getContext('webgl2'),raf0=window.requestAnimationFrame,draw0=gl.drawArrays;
+const mk=(t,s)=>{const h=gl.createShader(t);gl.shaderSource(h,'#version 300 es\n'+s);gl.compileShader(h);return h},p=gl.createProgram();
+gl.attachShader(p,mk(gl.VERTEX_SHADER,'void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*4.-1.;gl_Position=vec4(p,0,1);}'));
+gl.attachShader(p,mk(gl.FRAGMENT_SHADER,'precision highp float;uniform int n;out vec4 o;void main(){float a=gl_FragCoord.x*.01;for(int i=0;i<n;i++)a=sin(a+gl_FragCoord.y);o=vec4(a,.2,.3,1);}'));gl.linkProgram(p);gl.useProgram(p);const un=gl.getUniformLocation(p,'n');
+const run=(ms,n)=>new Promise(done=>{const out=[],lag=[];let frames=0,t0=0,max=0;const own=raf0.bind(window),poll=()=>{while(out.length&&gl.getSyncParameter(out[0][1],gl.SYNC_STATUS)===gl.SIGNALED){const[t,s]=out.shift();gl.deleteSync(s);lag.push(performance.now()-t)}max=Math.max(max,out.length);if(!poll.end)own(poll)};own(poll);
+ const f=t=>{if(!t0)t0=t;if(t-t0>ms){poll.end=true;lag.sort((a,b)=>a-b);return done({fps:+(1000*frames/(t-t0)).toFixed(1),lagMedianMs:+(lag[lag.length>>1]||0).toFixed(1),lagWorstMs:+(lag.at(-1)||0).toFixed(1),mostWaiting:max})}
+  gl.uniform1i(un,n);gl.drawArrays(gl.TRIANGLES,0,3);out.push([performance.now(),gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0)]);gl.flush();frames++;requestAnimationFrame(f)};requestAnimationFrame(f)});
+const rest=ms=>new Promise(r=>setTimeout(r,ms));const px=new Uint8Array(4),one=()=>{const t=performance.now();gl.uniform1i(un,n);gl.drawArrays(gl.TRIANGLES,0,3);gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return performance.now()-t};let n=64;one();while(n<20000&&Math.min(one(),one())<40){n=Math.round(n*1.4);await rest(50)}await rest(300);
+const rows=[];for(let i=0;i<3;i++){rows.push({paced:false,...await run(2500,n)});await rest(600);const k=paceFrames();rows.push({paced:true,...await run(2500,n),skipped:k.skipped});k.stop();await rest(600)}
+const k=paceFrames();let ticks=0,cancelled=true;const idle=()=>{if(++ticks<20)requestAnimationFrame(idle)};requestAnimationFrame(idle);cancelAnimationFrame(requestAnimationFrame(()=>{cancelled=false}));const slow=run(1200,n);await slow;const a=ticks===20;k.stop();
+await fetch('/result',{method:'POST',body:JSON.stringify({tag:P.get('tag'),test:'pace',ua:navigator.userAgent.match(/(Firefox|Chrome)\/[\d.]+/)?.[0],visible:document.visibilityState,n,rows,checks:{otherLoopFinished:a,cancelWorks:cancelled,restored:window.requestAnimationFrame===raf0&&gl.drawArrays===draw0}})});document.title='done';
+</script>

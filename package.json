@@ -1,0 +1,50 @@
+{
+  "name": "stutterscope",
+  "version": "0.1.0",
+  "description": "Tells you why a WebGL or WebGPU game stutters in the browser, in plain words.",
+  "license": "MIT",
+  "author": "divyaman777",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/divyaman777/stutterscope.git"
+  },
+  "homepage": "https://github.com/divyaman777/stutterscope#readme",
+  "bugs": "https://github.com/divyaman777/stutterscope/issues",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./three-warmup": "./src/three-warmup.js",
+    "./console": "./dist/stutterscope.js"
+  },
+  "bin": {
+    "stutterscope": "bin/stutterscope.mjs"
+  },
+  "files": [
+    "src",
+    "dist",
+    "bin/stutterscope.mjs",
+    "AI-GUIDE.md"
+  ],
+  "scripts": {
+    "build": "node bin/build.mjs",
+    "prepack": "node bin/build.mjs",
+    "test": "node test/run.mjs",
+    "demo": "node test/serve.mjs 8960"
+  },
+  "keywords": [
+    "webgl",
+    "webgpu",
+    "threejs",
+    "babylonjs",
+    "performance",
+    "stutter",
+    "jank",
+    "shader",
+    "game",
+    "profiler"
+  ],
+  "engines": {
+    "node": ">=20.11"
+  },
+  "sideEffects": false
+}

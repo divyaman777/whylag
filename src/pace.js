@@ -7,119 +7,110 @@
  * Browsers let a page prepare new frames while many older ones still wait for the GPU. The player then sees an old picture. This function
  * skips a call of the game loop as long as `maxFrames` drawn frames are unfinished. It does not make the GPU faster.
  *
- * Uses only standard functions: fenceSync in WebGL 2, queue.onSubmittedWorkDone in WebGPU. Only loops that draw are held back.
+ * Uses only standard functions: fenceSync in WebGL 2, queue.onSubmittedWorkDone in WebGPU. In WebGL 1 it does nothing. Only loops that draw
+ * are held back.
  *
  * @param {Object} [options]
  * @param {number} [options.maxFrames=2] - Frames that may wait for the GPU.
  * @return {{skipped: number, stop: Function}}
  */
+
+import { createPatches } from './patches.js';
+
+const TOO_LONG = 2000; // milliseconds. Rather an old picture than a game that stands still, whatever the reason.
+
 export function paceFrames( { maxFrames = 2 } = {} ) {
 
-	const raf = window.requestAnimationFrame, caf = window.cancelAnimationFrame;
-	const undo = [], waiting = [], live = new Map(), drawing = new WeakSet();
-	const pacing = { skipped: 0, stop };
-	let gl = null, queue = null, next = - 1, stopped = false;
+	const root = globalThis, raf = root.requestAnimationFrame, caf = root.cancelAnimationFrame, { replace, restore } = createPatches();
+	const waiting = [], calls = new Map(), drawing = new WeakSet(); // calls: our number -> the browser's number
+	const pacing = { skipped: 0, stop: () => { stopped = true; restore(); } };
+	let used = new Set(), current = null, next = - 1, stopped = false;
 
-	const replace = ( proto, name, make ) => {
+	const G = root.WebGL2RenderingContext?.prototype;
+	for ( const name of [ 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements', 'clear', 'blitFramebuffer' ] ) replace( G, name, ( original ) => function () { used.add( this ); return original.apply( this, arguments ); } );
+	replace( root.GPUQueue?.prototype, 'submit', ( original ) => function () { used.add( this ); return original.apply( this, arguments ); } );
 
-		if ( ! proto || typeof proto[ name ] !== 'function' ) return;
-		const original = proto[ name ], own = Object.hasOwn( proto, name ), replacement = make( original );
-		proto[ name ] = replacement;
-		undo.push( () => { if ( proto[ name ] === replacement ) { if ( own ) proto[ name ] = original; else delete proto[ name ]; } } );
-
-	};
-
-	const G = window.WebGL2RenderingContext && window.WebGL2RenderingContext.prototype, Q = window.GPUQueue && window.GPUQueue.prototype;
-
-	for ( const name of [ 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements' ] ) {
-
-		replace( G, name, ( original ) => function () { gl = this; return original.apply( this, arguments ); } );
-
-	}
-
-	replace( Q, 'submit', ( original ) => function () { queue = this; return original.apply( this, arguments ); } );
+	const isDone = ( { start, done, gl, sync } ) => done || performance.now() - start > TOO_LONG || ( sync !== null && ( gl.isContextLost() || gl.getSyncParameter( sync, gl.SYNC_STATUS ) === gl.SIGNALED ) );
 
 	const isFull = () => {
 
-		while ( waiting.length > 0 ) {
-
-			const entry = waiting[ 0 ];
-			if ( entry.sync && ( entry.gl.isContextLost() || entry.gl.getSyncParameter( entry.sync, entry.gl.SYNC_STATUS ) === entry.gl.SIGNALED ) ) { entry.gl.deleteSync( entry.sync ); entry.done = true; }
-			if ( entry.done === false ) break;
-			waiting.shift();
-
-		}
-
+		while ( waiting.length > 0 && waiting[ 0 ].every( isDone ) ) for ( const { gl, sync } of waiting.shift() ) if ( sync !== null ) gl.deleteSync( sync );
 		return waiting.length >= maxFrames;
 
 	};
 
 	const drawn = () => {
 
-		const entry = { done: false, gl, sync: null };
+		const frame = [];
 
-		if ( queue !== null ) {
+		for ( const target of used ) {
 
-			const done = () => { entry.done = true; };
-			queue.onSubmittedWorkDone().then( done, done );
+			const entry = { start: performance.now(), done: false, gl: null, sync: null };
 
-		} else {
+			if ( target.fenceSync === undefined ) {
 
-			entry.sync = gl.fenceSync( gl.SYNC_GPU_COMMANDS_COMPLETE, 0 );
-			gl.flush();
-			if ( entry.sync === null ) return; // the context is lost
+				const done = () => { entry.done = true; };
+				target.onSubmittedWorkDone().then( done, done );
+
+			} else {
+
+				entry.gl = target;
+				entry.sync = target.fenceSync( target.SYNC_GPU_COMMANDS_COMPLETE, 0 );
+				target.flush();
+				if ( entry.sync === null ) continue; // the context is lost
+
+			}
+
+			frame.push( entry );
 
 		}
 
-		waiting.push( entry );
+		if ( frame.length > 0 ) waiting.push( frame );
 
 	};
 
-	replace( window, 'requestAnimationFrame', () => ( callback ) => {
+	replace( root, 'requestAnimationFrame', () => function ( callback ) {
 
-		const id = next --; // negative: never the same as a number the browser gives out
+		if ( typeof callback !== 'function' ) return raf.apply( root, arguments ); // the browser complains
 
-		const tick = ( t ) => {
+		// Some games pass a new function every time. A loop that was started by a drawing one belongs to it.
 
-			if ( live.has( id ) === false ) return;
+		const id = next --, parent = current, own = { draws: false }; // negative: never the same as a number the browser gives out
 
-			if ( stopped === false && drawing.has( callback ) && isFull() ) {
+		const tick = ( time ) => {
+
+			if ( stopped === false && ( drawing.has( callback ) || parent?.draws ) && isFull() ) {
 
 				pacing.skipped ++;
-				live.set( id, raf.call( window, tick ) );
+				calls.set( id, raf.call( root, tick ) );
 				return;
 
 			}
 
-			live.delete( id );
-			gl = queue = null;
+			calls.delete( id );
+			used = new Set();
+			current = own;
 
-			try { callback( t ); } finally {
+			try { callback( time ); } finally {
 
-				if ( stopped === false && ( gl !== null || queue !== null ) ) { drawing.add( callback ); drawn(); }
+				current = null;
+				if ( stopped === false && used.size > 0 ) { own.draws = true; drawing.add( callback ); drawn(); }
 
 			}
 
 		};
 
-		live.set( id, raf.call( window, tick ) );
+		calls.set( id, raf.call( root, tick ) );
 		return id;
 
 	} );
 
-	replace( window, 'cancelAnimationFrame', () => ( id ) => {
+	replace( root, 'cancelAnimationFrame', () => ( id ) => {
 
-		caf.call( window, live.has( id ) ? live.get( id ) : id );
-		live.delete( id );
+		caf.call( root, calls.has( id ) ? calls.get( id ) : id );
+		calls.delete( id );
 
 	} );
-
-	function stop() {
-
-		stopped = true;
-		while ( undo.length > 0 ) undo.pop()();
-
-	}
 
 	return pacing;
 

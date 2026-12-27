@@ -212,7 +212,7 @@ const run = async () => {
 			const result = await Promise.race( [ answer, browser.ended, late ] );
 			clearTimeout( timer );
 
-			if ( raw && result?.ua ) fs.appendFileSync( raw, JSON.stringify( { ...result, page, browser: name } ) + '\n' );
+			if ( raw && result?.ua ) fs.appendFileSync( raw, JSON.stringify( { ...result, page, browser: name, at: new Date().toISOString() } ) + '\n' );
 			if ( result?.skipped ) { console.log( `\nskip ${ page }: ${ result.skipped }` ); skipped ++; continue; }
 
 			let problems = [ 'no result' ];

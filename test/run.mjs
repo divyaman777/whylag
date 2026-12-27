@@ -148,7 +148,7 @@ const cleanUp = () => cleaning ??= stop().then( () => { if ( folder !== null ) r
 
 // Showing an answer
 
-/** Prints what a page has reported and gives the names of the checks that were wrong. */
+/** Prints what a page has reported and gives the names of the checks that were wrong. `ok` is null if the library says itself that it cannot know. */
 const show = ( page, answer, hidden ) => {
 
 	console.log( `\n${ page } in ${ answer.ua }${ hidden ? ', hidden' : '' }` );
@@ -159,8 +159,8 @@ const show = ( page, answer, hidden ) => {
 
 	for ( const { name, ok, top, share, text, ...rest } of out ) {
 
-		console.log( `${ ok ? 'ok  ' : 'FAIL' } ${ name.padEnd( 14 ) } ${ top ?? 'nothing' }${ share > 0 ? ` ${ Math.round( 100 * share ) }%` : '' }` );
-		if ( ok === false && Object.keys( rest ).length > 0 ) console.log( `     ${ JSON.stringify( rest ) }` );
+		console.log( `${ ok === null ? 'open' : ok ? 'ok  ' : 'FAIL' } ${ name.padEnd( 14 ) } ${ top ?? 'nothing' }${ share > 0 ? ` ${ Math.round( 100 * share ) }%` : '' }${ ok === null ? ', cannot be told apart' : '' }` );
+		if ( ! ok && Object.keys( rest ).length > 0 ) console.log( `     ${ JSON.stringify( rest ) }` );
 		if ( ok === false && text ) console.log( text.replace( /^/gm, '     ' ) );
 
 	}
@@ -193,7 +193,7 @@ const run = async () => {
 	const jobs = Array.from( { length: Number( repeat ) }, () => pages ).flat(), wrong = new Map(); // what was wrong -> how often
 	const address = ( i ) => i < jobs.length ? `/test/${ jobs[ i ] }${ jobs[ i ].includes( '?' ) ? '&' : '?' }tag=${ i + 1 }` : '';
 	const opened = new Set();
-	let current = 0, answered = null, skipped = 0;
+	let current = 0, answered = null, skipped = 0, open = 0;
 
 	// The tag of a page is its number, counted from 1. An answer of an earlier page can still arrive when the next one is running.
 
@@ -225,6 +225,7 @@ const run = async () => {
 			if ( result?.ua ) {
 
 				problems = show( page, result, hidden );
+				open += ( result.out ?? [] ).filter( ( o ) => o.ok === null ).length;
 
 			} else {
 
@@ -240,8 +241,9 @@ const run = async () => {
 
 	} finally { server.close(); server.closeAllConnections(); }
 
-	console.log( wrong.size > 0 ? '\nNot right:' : skipped === jobs.length ? '\nNothing was tested.' : '\nEverything is right.' );
+	console.log( wrong.size > 0 ? '\nNot right:' : skipped === jobs.length ? '\nNothing was tested.' : open > 0 ? '\nNothing is wrong.' : '\nEverything is right.' );
 	for ( const [ what, times ] of wrong ) console.log( `  ${ what }${ repeat > 1 ? ` (${ times } of ${ repeat })` : '' }` );
+	if ( open > 0 ) console.log( `Cannot be told apart, and the library says so: ${ open }` );
 	return wrong.size > 0 ? 1 : 0;
 
 };

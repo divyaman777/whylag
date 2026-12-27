@@ -33,7 +33,7 @@ jobs:
           - system: windows-2025
             browsers: chrome,edge,firefox
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 25 # Windows with three browsers may need 16
+    timeout-minutes: 30 # Linux needs 8, Windows with three browsers perhaps 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

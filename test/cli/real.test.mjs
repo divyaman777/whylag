@@ -88,8 +88,10 @@ async function runOnce( name, args, { during, flags = [], headless = true, env =
 
 		for ( let i = 0; i < 200 && commands.has( child ); i ++ ) {
 
-			const line = ps().find( ( x ) => x.trim().split( /\s+/ )[ 1 ] === String( child.pid ) && /stutterscope-/.test( x ) );
-			if ( line ) { result.profile = line.match( /(?:--profile |--user-data-dir=)(\S+)/ )[ 1 ]; return parseInt( line ); }
+			// The shell that cleans up after a killed command (launch.js) is a child too and names the folder. It can be there first.
+
+			const profile = /(?:--profile |--user-data-dir=)(\S*stutterscope-\S+)/, line = ps().find( ( x ) => x.trim().split( /\s+/ )[ 1 ] === String( child.pid ) && profile.test( x ) );
+			if ( line ) { result.profile = line.match( profile )[ 1 ]; return parseInt( line ); }
 			await sleep( 50 );
 
 		}

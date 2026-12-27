@@ -230,7 +230,7 @@ test( 'hints tell where to look first', () => {
 	assert.match( hint( { callback: 90, draws: 12345, orders: 12345 } ), /12,345 draw calls/ );
 	assert.equal( hint( { callback: 90, draws: 12345 } ), '' ); // one call that draws many objects is no work for the page
 	assert.match( hint( { waited: 90, draws: 12345 } ), /12,345 objects/ );
-	assert.match( hint( { held: 90, draws: 12345, orders: 12345 } ), /directly after the frame function/ );
+	assert.match( hint( { held: 90, draws: 12345, orders: 12345 } ), /directly after the frame function.*testGpu\(\) measures whether the GPU limits the game as well/ );
 	assert.equal( hint( { held: 90, draws: 12345 } ), '' );
 	assert.equal( hint( { held: 90 } ), '' );
 	assert.equal( hint( { callback: 90 } ), '' );

@@ -16,8 +16,8 @@ export const HELP = `stutterscope says why a WebGL or WebGPU game stutters.
   npx stutterscope <address or file> [options]
 
 It opens the game in a new window of a browser on this computer, with an empty
-profile. Play the game, then read the answer here. If the GPU is the limit, a test
-of a few seconds at the end finds out whether pixels, geometry or draw calls are.
+profile. Play the game, then read the answer here. If the GPU may be the limit, a
+test of a few seconds at the end finds out what keeps it busy.
 
   --seconds <number>  how long to record, 30 if not given
   --skip <number>     seconds to leave out at the start, for example a loading screen

@@ -35,7 +35,7 @@ console.log( report.canvas?.[ 2 ] );
 // @ts-expect-error - null if the browser cannot tell
 report.gpuLagMs.toFixed();
 // @ts-expect-error - null if the browser cannot tell
-report.gpuFrames.toFixed();
+report.gpuFps.toFixed();
 // @ts-expect-error - null as long as testGpu() has not run
 console.log( report.gpuTest.main );
 // @ts-expect-error - most fields are missing
@@ -44,6 +44,8 @@ console.log( empty );
 
 // @ts-expect-error - a function that did not run has no time
 cause.calls.readPixels.toFixed();
+// @ts-expect-error - only the cause `gpu` has it, and not always
+console.log( cause.next.frameMs );
 // @ts-expect-error - there is no such cause
 console.log( frame.parts.cpu );
 // @ts-expect-error - it is called ms

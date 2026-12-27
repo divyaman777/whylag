@@ -1,4 +1,4 @@
-# The runners have no graphics chip. So nothing here measures time: those tests need a real computer, see CONTRIBUTING.md.
+# These computers have no graphics chip, so nothing here measures time. Those tests need a real computer, see CONTRIBUTING.md.
 name: test
 
 on:
@@ -18,14 +18,22 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.system }}, Node ${{ matrix.node }}
+    name: ${{ matrix.system }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       matrix:
         system: [ ubuntu-26.04, windows-2025 ]
         node: [ 22, 24 ]
+        include:
+          - system: ubuntu-26.04
+            browsers: chrome firefox
+            screen: xvfb-run --auto-servernum # Linux has no screen here, and Firefox does not draw without one, not even hidden
+          - system: windows-2025
+            browsers: chrome edge firefox
     runs-on: ${{ matrix.system }}
     timeout-minutes: 10
+    env:
+      STUTTERSCOPE_CHROME_FLAGS: --enable-unsafe-swiftshader # draw without a graphics chip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,12 +44,15 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
 
-      # Real browsers once per system. Chrome draws without a graphics chip only if it is told to, on Windows it does so by itself.
-      - name: Tests with Chrome, Edge and Firefox (Linux)
-        if: matrix.node == 24 && runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npm run test:cli
-        env:
-          STUTTERSCOPE_CHROME_FLAGS: --enable-unsafe-swiftshader
-      - name: Tests with Chrome, Edge and Firefox (Windows)
-        if: matrix.node == 24 && runner.os == 'Windows'
-        run: npm run test:cli
+      # Real browsers only once per system
+
+      - name: Test the command
+        if: matrix.node == 24
+        run: ${{ matrix.screen }} npm run test:cli
+      - name: Test the library in ${{ matrix.browsers }}
+        if: matrix.node == 24 && !cancelled()
+        shell: bash
+        run: |
+          failed=0
+          for browser in ${{ matrix.browsers }}; do ${{ matrix.screen }} node test/run.mjs $browser details.html --hidden || failed=1; done
+          exit $failed

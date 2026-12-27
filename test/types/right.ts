@@ -37,7 +37,7 @@ same<Report[ 'causes' ], CauseShare[]>( true );
 same<Report[ 'otherCauses' ], CauseShare[]>( true );
 same<Report[ 'drawnOutside' ], number>( true );
 same<Report[ 'gpuLagMs' ], number | null>( true );
-same<Report[ 'gpuFrames' ], number | null>( true );
+same<Report[ 'gpuFps' ], number | null>( true );
 same<Report[ 'gpuTest' ], GpuTest | null>( true );
 
 if ( report.canvas !== null ) {
@@ -54,6 +54,7 @@ if ( largest !== undefined ) {
 
 	console.log( `${ Math.round( 100 * largest.share ) }% ${ largest.what }. ${ largest.hint || largest.fix }` );
 	for ( const [ name, ms ] of Object.entries( largest.calls ) ) console.log( `${ name }: ${ ms.toFixed( 1 ) } ms` );
+	if ( largest.next !== null ) console.log( `Then ${ largest.next.cause }, ${ largest.next.frameMs.toFixed( 1 ) } ms per frame` );
 
 }
 

@@ -96,19 +96,25 @@ const realObjects = async () => {
 	const kinds = ( object ) => Object.fromEntries( Object.entries( object ).map( ( [ name, value ] ) => [ name, typeof value ] ) );
 	const element = () => new Proxy( () => {}, { apply: element, get: ( target, name ) => name in target ? target[ name ] : element() } ); // every call on it works and gives another one
 	Object.assign( document, { createElement: element, body: element() } );
+	let scope;
 
 	try {
 
 		const { diagnose, showPanel, paceFrames } = await import( pathToFileURL( path.join( installed, 'src/index.js' ) ) );
-		const scope = diagnose( { slow: 40, low: 1 } );
+		scope = diagnose( { slow: 40, low: 1 } );
 		objects.nothing = [ 'Report', scope.report() ];
-		browser.play( ( i, gl ) => { gl.drawArrays( 4, 0, 3 ); if ( i === 5 ) browser.busy( 60 ); } );
+		browser.cost.pixels = 30; // a slow GPU, a page that asks it now and then, and one long frame
+		browser.play( ( i, gl ) => { gl.drawArrays( 4, 0, 3 ); if ( i % 10 === 0 ) gl.readPixels(); browser.busy( i === 5 ? 60 : 5 ); } );
 		await browser.run( 1000 );
 		const test = scope.testGpu();
 		await browser.run( 10000 );
 		await test;
-		const report = scope.report(), frame = scope.frames()[ 0 ];
-		assert( [ report.causes[ 0 ], report.otherCauses[ 0 ], report.canvas, report.gpuLagMs, report.gpuTest, frame ].every( Boolean ), 'something is empty, so it cannot be compared' );
+
+		// An empty value says nothing about its type, so everything has to be there at least once.
+
+		const report = scope.report(), frame = scope.frames()[ 0 ], causes = [ ...report.causes, ...report.otherCauses ];
+		const filled = ( x ) => x !== null && ( typeof x !== 'object' || Object.keys( x ).length > 0 );
+		for ( const list of [ [ report ], [ frame ], causes ] ) assert.deepEqual( Object.keys( list[ 0 ] ).filter( ( name ) => list.some( ( x ) => filled( x[ name ] ) ) === false ), [] );
 		Object.assign( objects, { report: [ 'Report', report ], frame: [ 'Frame', frame ], functions: [ 'Record<keyof Scope, "function">', kinds( scope ) ] } );
 		scope.stop();
 
@@ -129,6 +135,7 @@ const realObjects = async () => {
 
 	} finally {
 
+		for ( const recorder of [ scope, globalThis.stutterscope?.scope ] ) recorder?.stop(); // a running one would keep Node.js alive, also after an error
 		delete globalThis.stutterscope;
 		delete globalThis.stutterscopeOptions;
 		browser.close();

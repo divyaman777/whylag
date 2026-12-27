@@ -18,7 +18,13 @@ const BROWSERS = {
 };
 
 const isProgram = ( file ) => { try { fs.accessSync( file, fs.constants.X_OK ); return fs.statSync( file ).isFile(); } catch { return false; } };
+const real = ( file ) => { try { return fs.realpathSync( file ); } catch { return file; } };
+const list = ( folder ) => { try { return fs.readdirSync( folder ); } catch { return []; } };
 const beginning = ( file ) => { const bytes = Buffer.alloc( 4096 ), f = fs.openSync( file ); try { return bytes.toString( 'latin1', 0, fs.readSync( f, bytes ) ); } finally { fs.closeSync( f ); } };
+
+// Names that only relatives of these two have
+
+const CHROME = /^(google[ -]chrome|chrome|chromium|(microsoft[ -]|ms)edge|brave|opera|vivaldi)/i, FIREFOX = /^(firefox|librewolf|waterfox)/i;
 
 /**
  * @param {string} [wanted] - A name or a path. Without it, the first browser that is found.
@@ -26,8 +32,8 @@ const beginning = ( file ) => { const bytes = Buffer.alloc( 4096 ), f = fs.openS
  */
 export function findBrowser( wanted, computer = {} ) {
 
-	const { platform, env, home, isProgram: exists, beginning: read } = { platform: process.platform, env: process.env, home: os.homedir(), isProgram, beginning, ...computer };
-	const { join, basename } = platform === 'win32' ? path.win32 : path.posix;
+	const { platform, env, home, isProgram: exists, beginning: read, real: follow, list: files } = { platform: process.platform, env: process.env, home: os.homedir(), isProgram, beginning, real, list, ...computer };
+	const { join, basename, dirname } = platform === 'win32' ? path.win32 : path.posix;
 	const set = ( name ) => Object.entries( env ).find( ( [ x ] ) => x.toLowerCase() === name )?.[ 1 ]; // Windows does not care about upper and lower case here
 
 	const inPath = ( name ) => ( set( 'path' ) ?? '' ).split( platform === 'win32' ? ';' : ':' ).filter( Boolean ).map( ( folder ) => join( folder, platform === 'win32' ? name + '.exe' : name ) ).find( exists );
@@ -45,12 +51,28 @@ export function findBrowser( wanted, computer = {} ) {
 
 	};
 
+	// Whose relative is it? Zen and Floorp are relatives of Firefox, and Firefox does not know the switches of Chrome: it would open the user's own
+	// profile. So nothing is started on suspicion. The files beside the program are the proof: on Windows, Chrome has them in a folder with the
+	// number of the version, on macOS in a framework. Many start scripts of Linux have no such files beside them, but a clear name.
+
+	const isFirefox = ( program ) => {
+
+		const folder = dirname( follow( program ) ), app = dirname( folder ), inside = files( folder );
+		if ( inside.includes( 'application.ini' ) || files( join( app, 'Resources' ) ).includes( 'application.ini' ) ) return true;
+
+		const places = [ folder, ...inside.filter( ( x ) => /^\d+\./.test( x ) ).map( ( x ) => join( folder, x ) ), ...files( join( app, 'Frameworks' ) ).map( ( x ) => join( app, 'Frameworks', x, 'Resources' ) ) ];
+		if ( places.some( ( x ) => files( x ).includes( 'icudtl.dat' ) ) || CHROME.test( basename( program ) ) ) return false;
+		if ( FIREFOX.test( basename( program ) ) ) return true;
+		throw new Problem( `"${ program }" is neither a relative of Chrome nor of Firefox, as far as this tool can see. Give the path of the browser itself, not of a script that starts it.`, 2 );
+
+	};
+
 	// On Ubuntu, /usr/bin/firefox is only a script that starts the snap version. Before that it changes the default browser.
 
 	const found = ( name, program ) => {
 
 		const snap = platform === 'linux' && read( program ).match( /^#!.*?(\/snap\/bin\/[\w.-]+)/s )?.[ 1 ];
-		return { name, program: snap && exists( snap ) ? snap : program, isFirefox: /^(firefox|librewolf|waterfox)/i.test( basename( program ) ) };
+		return { name, program: snap && exists( snap ) ? snap : program, isFirefox: isFirefox( program ) };
 
 	};
 

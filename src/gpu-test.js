@@ -24,10 +24,11 @@ const NOTICEABLE = 0.15; // of a frame. Smaller changes happen by chance.
 const DRAW_MS = 0.05; // More than this no graphics side needs for a draw call with one triangle.
 const LONGEST = 15000; // milliseconds. After that, no new round begins.
 
-// By how many standard errors a gain has to differ from zero after 2, 3, 4, ... rounds, so that only one in a hundred is chance (Student's t for
-// three steps, that is 2, 4, 6, ... degrees of freedom).
+// By how many standard errors a gain has to differ from zero, so that only one in a hundred is chance: Student's t for 1, 2, 3, ... degrees of
+// freedom.
 
-const SURE = { 2: 6.96, 3: 3.75, 4: 3.14, 5: 2.9 };
+const SURE = [ 31.82, 6.96, 4.54, 3.75, 3.36, 3.14, 3, 2.9, 2.82, 2.76, 2.72, 2.68, 2.65, 2.62, 2.6, 2.58 ];
+const SHORT = 20; // milliseconds, see doubt()
 
 const UNKNOWN = 'So it is not what the game draws. Look for other work in every frame, for example generateMipmap(), copies from one texture to another, or multisampling of a very large picture.';
 
@@ -51,7 +52,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	const feedback = new WeakSet(); // contexts that record vertices. They must get all of them, or the game goes on with wrong data.
 	const natives = [ root.WebGLRenderingContext, root.WebGL2RenderingContext ].map( ( type ) => type && { type, ...Object.fromEntries( [ 'enable', 'disable', 'scissor', 'isEnabled', 'getParameter' ].map( ( name ) => [ name, type.prototype[ name ] ] ) ) } );
 	let step = 'normal', stopped = false, over = false, hasDrawn = false, kept = 0, recorded = 0; // recorded: draw calls per frame that record vertices and had to stay
-	const effects = findEffects(), wishes = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame
+	const effects = findEffects(), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
 	let hasWished = false, stuck = '', held = 0; // stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame
 
 	// Only one pixel may be drawn. What the game sets meanwhile is kept for later.
@@ -226,7 +227,16 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 			kept = 0;
 			await until( 4000, ( ms ) => ms > 1000 * seconds && drawn( start ).length >= ENOUGH );
 			const list = drawn( start );
-			if ( pacing === null ) recorded = kept / Math.max( 1, list.length ); else { held = ( pacing.skipped - skipped ) / Math.max( 1, list.length ); if ( kept > 0 ) isPossible = false; } // the browser takes them for a new picture
+			
+			if ( pacing === null ) recorded = kept / Math.max( 1, list.length );
+			else {
+
+				held = ( pacing.skipped - skipped ) / Math.max( 1, list.length );
+				working.push( framesSince( start ).reduce( ( sum, f ) => sum + f.dt - f.waited - f.idle, 0 ) / Math.max( 1, list.length ) );
+				if ( kept > 0 ) isPossible = false; // the browser takes them for a new picture
+
+			}
+
 			await until( 4000, () => list.every( ( f ) => f.marked === false || f.end > 0 ) );
 			return list;
 
@@ -270,8 +280,8 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	// moment the page saw that the picture was finished. The page only knows for certain that it waited for the GPU. The truth is somewhere in
 	// between, and the middle keeps the largest possible mistake small.
 
-	const busy = ( f ) => { const least = Math.min( f.dt, ( f.exact ? f.lag : 0 ) + f.readWait ); return ( least + Math.max( least, Math.min( f.dt, f.end - f.drewAt ) ) ) / 2; };
-	const gpuTime = ( list ) => isLimit( list ) ? pace( list ) : average( list.map( busy ) );
+	const least = ( f ) => Math.min( f.dt, Math.max( f.exact ? f.lag : 0, f.waited, f.busy ) + f.readWait ), most = ( f ) => Math.max( least( f ), Math.min( f.dt, f.end - f.drewAt ) );
+	const gpuTime = ( list, busy = ( f ) => ( least( f ) + most( f ) ) / 2 ) => isLimit( list ) ? pace( list ) : average( list.map( busy ) );
 
 	// If the page and the GPU both had nothing to do, the screen or the game itself sets the pace. Then a frame takes as long without the GPU's work.
 
@@ -292,14 +302,16 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 		const known = isKnown(), normal = steps.normal.flat(), last = steps.oneTriangle.flat(), three = [ steps.normal, steps.noPixels, steps.oneTriangle ];
 		const time = ( lists ) => lists.length > 0 ? average( lists.map( pace ) ) : null;
 
-		return judge( {
+		const measured = {
 			frameMs: time( steps.normal ), withoutEffectsMs: time( steps.noEffects ), withoutPixelsMs: time( steps.noPixels ), oneTriangleMs: time( steps.oneTriangle ), withoutDrawsMs: time( steps.noDraws ), withoutPictureMs: time( steps.noPicture ),
-			gpuMs: known ? [ ...three, steps.noDraws ].map( ( lists ) => lists.length > 0 ? average( lists.map( gpuTime ) ) : 0 ) : null, withoutGpuMs: known ? average( last.map( without ) ) : null,
+			gpuMs: known ? [ ...three, steps.noDraws ].map( ( lists ) => lists.length > 0 ? average( lists.map( ( list ) => gpuTime( list ) ) ) : 0 ) : null, gpuMostMs: known ? average( steps.normal.map( ( list ) => gpuTime( list, most ) ) ) : null, gpuLeastMs: known ? average( ( steps.noDraws.length > 0 ? steps.noDraws : steps.oneTriangle ).map( ( list ) => gpuTime( list, least ) ) ) : null, withoutGpuMs: known ? average( last.map( without ) ) : null, pageMs: steps.noPicture.length > 0 ? average( working ) : null,
 			limited: known && stillMatters( steps.oneTriangle ), limitedWithoutDraws: known && isLimit( steps.noDraws.flat() ), limitedWithoutPicture: held > 0.5,
 			gpuShare: known ? 1 - average( normal.map( without ) ) / average( normal.map( ( f ) => f.dt ) ) : waits( normal ), idleShare: free( normal ), idleAfter: free( last ),
-			doubtMs: Math.max( doubt( three.map( ( lists ) => lists.map( pace ) ) ), known ? doubt( three.map( ( lists ) => lists.map( gpuTime ) ) ) : 0 ), low, recorded, effects: nameEffects( effects ), stuck, place: root.document === undefined ? 'worker' : root.parent !== undefined && root.parent !== root ? 'embedded' : null,
+			chance: doubt( Object.values( steps ).filter( ( lists ) => lists.length >= steps.normal.length ).map( ( lists ) => lists.map( pace ) ) ), gpuChance: known ? doubt( three.map( ( lists ) => lists.map( ( list ) => gpuTime( list ) ) ) ) : 0, low, recorded, effects: nameEffects( effects ), stuck, place: root.document === undefined ? 'worker' : root.parent !== undefined && root.parent !== root ? 'embedded' : null,
 			...Object.fromEntries( [ 'draws', 'sealed', 'dispatches', 'vertices', 'bytes' ].map( ( name ) => [ name, usually( name ) ] ) )
-		} );
+		};
+
+		return { ...judge( measured ), measured };
 
 	};
 
@@ -325,17 +337,22 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 
 }
 
+// How much two times differ, as a logarithm. Noise is a factor and not a number of milliseconds: a step with half the time also jumps half as far. But
+// short times always jump by some milliseconds, because of timers and the refreshes of the screen.
+
+const apart = ( longer, shorter ) => Math.log( ( longer + SHORT ) / ( shorter + SHORT ) );
+
 /**
- * The gain that may be chance, from the times of each step in each round. What all steps of a round have in common is a change in the game. The rest
- * is noise, and shows how far the difference between two steps can be off.
+ * By how much two steps may differ by chance, see apart(), from the times of each step in each round. What all steps of a round have in common is a
+ * change in the game. The rest is noise, and shows how far the difference between two steps can be off.
  */
 export function doubt( steps ) {
 
-	const rounds = Math.min( ...steps.map( ( list ) => list.length ) );
+	const rounds = Math.min( ...steps.map( ( list ) => list.length ) ), free = ( rounds - 1 ) * ( steps.length - 1 );
 	if ( rounds < 2 ) return 0; // nobody knows
-	const rows = Array.from( { length: rounds }, ( _, i ) => steps.map( ( list ) => list[ i ] ) ), columns = steps.map( ( list ) => average( list.slice( 0, rounds ) ) ), all = average( columns );
-	const noise = rows.flatMap( ( row ) => { const mean = average( row ); return row.map( ( x, s ) => ( x - columns[ s ] - mean + all ) ** 2 ); } ).reduce( ( sum, x ) => sum + x, 0 ) / ( ( rounds - 1 ) * ( steps.length - 1 ) );
-	return SURE[ Math.min( 5, rounds ) ] * Math.sqrt( 2 * noise / rounds );
+	const rows = Array.from( { length: rounds }, ( _, i ) => steps.map( ( list ) => apart( list[ i ], 0 ) ) ), columns = steps.map( ( _, s ) => average( rows.map( ( row ) => row[ s ] ) ) ), all = average( columns );
+	const noise = rows.flatMap( ( row ) => { const mean = average( row ); return row.map( ( x, s ) => ( x - columns[ s ] - mean + all ) ** 2 ); } ).reduce( ( sum, x ) => sum + x, 0 ) / free;
+	return SURE[ Math.min( SURE.length, free ) - 1 ] * Math.sqrt( 2 * noise / rounds );
 
 }
 
@@ -345,14 +362,18 @@ export function doubt( steps ) {
  * picture, and without `other`: new data and compute shaders. What was not measured is null: the page has no effects, or the game was fast enough
  * by then, or limited by the page itself. `main` is null if nothing of this limits the game, or if the game is fast enough.
  *
- * `gpuMs`: how long the GPU was busy normally, without pixels, with one triangle, and without draw calls, `withoutGpuMs`: what the page or the
- * screen need anyway. Both are null if nobody knows. `limited`: the GPU was still the limit with one triangle, `limitedWithoutDraws`: and without any
- * draw call, `limitedWithoutPicture`: and without a new picture. `gpuShare`: how much shorter the usual frames would be without all of the GPU's work, `idleShare`: for which part of them nothing was
- * busy, `idleAfter`: the same with one triangle. `doubtMs`: a smaller gain may be chance, see doubt(). Then `unclear` is true, and `main` is null.
- * `effects`: the names of the HTML effects, `stuck`: of those that cannot be switched off, `place`: 'worker' or 'embedded' if this test does not see all of
- * the page.
+ * `gpuMs`: how long the GPU was busy normally, without pixels, with one triangle, and without draw calls, `gpuMostMs`: how long at most normally,
+ * `gpuLeastMs`: how long at least in the last of these steps, `withoutGpuMs`: what the page or the screen need anyway. All are null if nobody knows.
+ * `pageMs`: how long the page was busy in the last step, without a new picture.
+ * `limited`: the GPU was still the limit with one triangle, `limitedWithoutDraws`: and without any draw call, `limitedWithoutPicture`: and without a
+ * new picture. `gpuShare`: how much shorter the usual frames would be without all of the GPU's work, `idleShare`: for which part of them nothing was
+ * busy, `idleAfter`: the same with one triangle. `chance`: a smaller gain may be chance, see doubt(). Then `unclear` is true, and `main` is null.
+ * `gpuChance`: the same for gains that are calculated from `gpuMs`.
+ *
+ * `effects`: the names of the HTML effects, `stuck`: of those that cannot be switched off, `place`: 'worker' or 'embedded' if this test does not
+ * see all of the page.
  */
-export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, withoutPictureMs = null, gpuMs, withoutGpuMs, limited, limitedWithoutDraws = true, limitedWithoutPicture = true, gpuShare = 1, idleShare = 0, idleAfter = 0, doubtMs = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0, effects = '', stuck = '', place = null } ) {
+export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, withoutPictureMs = null, gpuMs, gpuMostMs = gpuMs?.[ 0 ], gpuLeastMs = gpuMs?.[ withoutDrawsMs === null ? 2 : 3 ], withoutGpuMs, pageMs = withoutPictureMs, limited, limitedWithoutDraws = true, limitedWithoutPicture = true, gpuShare = 1, idleShare = 0, idleAfter = 0, chance = 0, gpuChance = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0, effects = '', stuck = '', place = null } ) {
 
 	const count = ( n ) => Math.round( n ).toLocaleString( 'en-US' ), ms = ( n ) => n < 10 ? n.toFixed( 1 ) : n.toFixed( 0 ), percent = ( part ) => `${ Math.round( 100 * part ) }%`, share = ( part ) => part === null ? null : frameMs > 0 ? part / frameMs : 0;
 
@@ -381,29 +402,21 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 
 	const few = withoutDrawsMs === null && unsure === false && left > DRAW_MS * draws, rest = few ? DRAW_MS * draws : left;
 
-	// What the browser needs to show a picture. The GPU is busy with that as well, but the game cannot always see it.
+	// Work for the GPU that belongs neither to the draw calls nor to the picture, such as new data. If the GPU was not the limit in the last step any more,
+	// nobody saw how long it takes: no time at all if the recorder knows of none, or else about half of the frame.
 
-	const hasWork = recorded > 0.5 || dispatches > 0 || bytes >= MIB;
-
+	const hasWork = recorded > 0.5 || dispatches > 0 || bytes >= MIB, extra = withoutPictureMs === null ? null : limitedWithoutPicture ? withoutPictureMs : hasWork ? withoutPictureMs / 2 : 0;
 	const all = few ? left - rest : known === false ? null : limitedWithoutDraws ? gain( gpuMs[ 3 ] ) : Math.min( gain( gpuMs[ 3 ] ), Math.max( geometry, drawing ) );
-	const faster = withoutPictureMs === null ? null : Math.max( 0, Math.min( frameMs, withoutDrawsMs ?? oneTriangleMs ) - withoutPictureMs );
 
-	// If the GPU was the limit without draw calls, but not any more without a picture, it had even less to do then, and nobody saw how little: nothing
-	// if there is no other work, or else about half.
+	// What the browser needs to show a picture. The GPU is busy with that as well, but the game cannot always see it. Without it, a frame takes as long
+	// as the slower one again: the page, or what the GPU has to do for the game. Here the longest it may have taken counts. The HTML effects stay.
 
-	const hides = known && limitedWithoutDraws && limitedWithoutPicture === false && faster > NOTICEABLE * withoutDrawsMs;
-	const show = hides ? Math.max( faster, gain( gpuMs[ 3 ] - ( hasWork ? withoutPictureMs / 2 : 0 ) ) ) : faster;
-
-	// That was measured without the draw calls. If the browser works on a picture while the GPU still draws the game, both take less time together, and
-	// without the browser's part alone only the rest is gained.
-
-	const drawn = gpuMs === null ? 0 : gpuMs[ 0 ] - gpuMs[ known ? 3 : 2 ], together = Math.max( 0, drawn - Math.max( 0, frameMs - ( withoutDrawsMs ?? oneTriangleMs ) ) );
-	const compositing = show === null ? null : Math.max( 0, show - html - together );
-	const other = all === null ? null : few ? all : Math.max( 0, all - Math.max( 0, Math.max( show, html ) - Math.max( 0, withoutDrawsMs - gpuMs[ 3 ] ) ) );
+	const compositing = extra === null || gpuMs === null ? null : Math.max( 0, frameMs - Math.max( withoutPictureMs, pageMs + html, gpuMostMs - Math.max( 0, gpuLeastMs - extra - html ) ) );
+	const other = all === null ? null : few ? all : extra === null ? Math.max( 0, all - Math.max( 0, html - Math.max( 0, withoutDrawsMs - gpuMs[ 3 ] ) ) ) : Math.min( all, gain( extra ) );
 
 	const gains = { effects: html, pixels, geometry: unsure ? null : geometry, commands: unsure ? null : rest, compositing, other };
 	const shares = Object.fromEntries( Object.entries( gains ).map( ( [ name, gain ] ) => [ name, share( gain ) ] ) );
-	const largest = Math.max( geometry, rest, ...Object.values( gains ) ), hasGain = frameMs > low && share( largest ) >= NOTICEABLE, unclear = hasGain && largest < doubtMs;
+	const largest = Math.max( geometry, rest, ...Object.values( gains ) ), hasGain = frameMs > low && share( largest ) >= NOTICEABLE, unclear = hasGain && apart( frameMs, frameMs - largest ) < Math.max( chance, largest === html || largest === pixels ? 0 : gpuChance );
 	const main = hasGain === false || unclear ? null
 		: unsure && Math.max( html, compositing, other ) <= Math.max( pixels, rest ) ? ( pixels >= rest ? 'pixels' : 'geometry or commands' )
 			: Object.keys( shares ).reduce( ( a, b ) => shares[ b ] > shares[ a ] ? b : a );

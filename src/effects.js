@@ -60,6 +60,6 @@ export function nameEffects( effects ) {
 function nameOf( element ) {
 
 	const clean = ( name ) => name.replace( /[^\w:./[\]-]/g, '' ).slice( 0, 40 ), names = ( element.getAttribute( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ), name = names.find( ( x ) => /blur|glass|filter|backdrop|blend/i.test( x ) ) ?? names[ 0 ];
-	return `${ element.localName }${ element.id ? `#${ clean( element.id ) }` : '' }${ name ? `.${ clean( name ) }` : '' }`;
+	return `${ clean( element.localName ) }${ element.id ? `#${ clean( element.id ) }` : '' }${ name ? `.${ clean( name ) }` : '' }`;
 
 }

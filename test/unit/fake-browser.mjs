@@ -26,6 +26,10 @@
 //             happens four times in a row, there are new pictures only at every second, third, ... refresh, so that the GPU can keep up
 //   eager     if the next frame is late already, it comes before everything that was ordered after the last frame function (Chrome with a busy
 //             page)
+//   mail      a message needs two tasks, the second one is ordered by the first. If the next frame is late already, it comes between them (Chrome,
+//             measured in a page that is stopped inside of calls: of what was ordered in a frame, only the timers ran before the next)
+//   holds     after a picture with at least so many commands, the page stands still after the frame function until the next one may begin (Firefox,
+//             measured in a Unity game with 60,000 draw calls)
 //   embedded  the page is part of another one. `browser.scroll( isVisible )` is what its observer is told
 //
 // The graphics process and the GPU work side by side. The first one builds shaders and, in WebGPU, copies new data, while the GPU draws older
@@ -33,7 +37,7 @@
 
 const flush = () => new Promise( setImmediate.bind( globalThis ) ); // runs all microtasks, also those that queue new ones
 
-export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, left = 1, embedded = false, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, lead = Infinity, clock = 0, nested = 0, steps = false, silent = like === 'chrome' } = {} ) {
+export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, left = 1, embedded = false, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, mail = false, lead = Infinity, clock = 0, nested = 0, steps = false, holds = Infinity, silent = like === 'chrome' } = {} ) {
 
 	const b = {
 		time: 1000, gpuFree: 0, refresh, truth: { shader: 0, read: 0, upload: 0, script: 0, gpu: 0, idle: 0, outside: 0 },
@@ -44,7 +48,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	let where = 'outside', submitted = false, tasks = [], frames = new Map(), ids = 0, lastFrame = 0, ends = [], drew = false, queue = [ 0 ], border = 0, prepared = 0, preparing = 0, level = 0, pictures = [], answers = 0, showing = 0, asks = false; // showing: until when the browser itself is busy with the last picture. asks: whether the game uses getCurrentTexture().
 	// level: how many timers have started each other. prepared: when the graphics process has copied and built everything
 
-	const post = ( kind, time, callback, ...args ) => { const task = { kind, id: ++ ids, time, callback, args, queue: kind === 'timer' || ( kind === 'news' && like === 'chrome' ) ? 'timer' : 'message' }; tasks.push( task ); return task; };
+	const post = ( kind, time, callback, ...args ) => { const task = { kind, id: ++ ids, time, callback, args, queue: kind === 'timer' || ( kind === 'news' && like === 'chrome' ) ? 'timer' : 'message' }; if ( mail && kind === 'message' ) task.callback = () => { tasks.push( { ...task, id: ++ ids, time: b.time, callback } ); }; tasks.push( task ); return task; };
 	const pick = () => ( first !== 'order' && tasks.find( ( t ) => t.time <= b.time && t.queue === first ) ) || tasks[ 0 ];
 	const told = ( time ) => silent && prepared > b.time && prepared - time < preparing ? Math.max( time, prepared ) : time; // when the page can hear of something that is finished at this time
 	const allow = ( sync ) => post( 'news', b.time, () => { sync.may = true; } );
@@ -139,6 +143,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 				frames = new Map( list );
 				for ( const [ id, callback ] of list ) if ( frames.delete( id ) ) await call( 'script', callback, stamp );
 				b.busy( b.cost.layout, 'outside' );
+				if ( queue.at( - 1 ) >= holds ) waitUntil( ends.at( - ahead ) ?? 0, 'gpu' );
 				if ( submitted && like === 'safari' ) waitUntil( prepared, 'gpu' );
 				if ( submitted && steps ) present();
 				submitted = false;

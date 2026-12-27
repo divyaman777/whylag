@@ -46,6 +46,7 @@ test( 'finds pixels, geometry and draw calls', async () => {
 		assert.ok( Math.abs( r.frameMs - whole ) <= 1.5, `${ main }: ${ r.frameMs } ms` );
 		assert.ok( Math.abs( r.shares[ main ] - gain / whole ) < 0.05, `${ main }: ${ r.shares[ main ] } instead of ${ gain / whole }` );
 		assert.equal( scope.report().gpuTest, r );
+		assert.deepEqual( judge( JSON.parse( JSON.stringify( r.measured ) ) ), ( ( { measured, ...answer } ) => answer )( r ) ); // eslint-disable-line no-unused-vars -- the command makes the answer again from these numbers
 		assert.ok( scope.text().includes( r.text ) );
 		scope.stop();
 		browser.close();
@@ -61,20 +62,20 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 	let seed = Number( process.env.SEED ) || 5;
 	const random = () => ( seed = seed * 16807 % 2147483647 ) / 2147483647, some = ( most ) => random() < 0.4 ? 0 : most * random(), failures = [];
-	let games = 0;
+	let games = 0, loose = 0;
 
 	for ( let round = 0; round < ( Number( process.env.MIXES ) || 60 ); round ++ ) {
 
 		const mix = { before: some( 35 ), after: some( 35 ), pixels: some( 50 ), geometry: some( 50 ), commands: some( 50 ), other: round % 3 === 0 ? some( 40 ) : 0 }, draws = 10, refresh = 5 + 12 * random();
 		if ( mix.other > 0 && games % 2 === 0 ) mix.commands = 0;
 		mix.effects = round % 4 === 1 ? 40 * random() : 0;
-		const isSeen = round % 8 === 1; // the other half of the pages has effects that no fence of the game waits for. They only make the next frame come later
+		const isSeen = round % 8 !== 3 && round % 8 !== 5; // or no fence of the game waits for what the browser does with the picture. It only makes the next frame come later
 		const options = { refresh, ahead: mix.other > 0 ? 2 : 1 + Math.floor( 3 * random() ), like: [ 'chrome', 'firefox', 'safari' ][ Math.floor( 3 * random() ) ] };
-		const takes = ( m ) => Math.max( refresh, m.before + m.after + ( isSeen ? 0 : m.effects ), m.pixels + m.geometry + m.commands + m.other + ( isSeen ? m.effects : 0 ) ), whole = takes( mix );
+		const takes = ( m ) => { const shows = m.other + m.effects; return Math.max( refresh, m.before + m.after + ( isSeen ? 0 : shows ), m.pixels + m.geometry + m.commands + ( isSeen ? shows : 0 ) ); }, whole = takes( mix );
 		if ( whole < 25 ) continue;
 		games ++;
 
-		const r = await run( { options, cost: { pixels: mix.pixels / draws, vertex: mix.geometry / draws / 1000, command: mix.commands / draws, page: mix.other }, elements: mix.effects > 0 ? [ { ...glass, ms: mix.effects, isSeen } ] : [], frame: ( i, gl ) => {
+		const r = await run( { options, cost: { pixels: mix.pixels / draws, vertex: mix.geometry / draws / 1000, command: mix.commands / draws, [ isSeen ? 'page' : 'hidden' ]: mix.other }, elements: mix.effects > 0 ? [ { ...glass, ms: mix.effects, isSeen } ] : [], frame: ( i, gl ) => {
 
 			browser.busy( mix.before );
 			for ( let k = 0; k < draws; k ++ ) gl.drawElements( 4, 1000, 0, 0 );
@@ -84,14 +85,16 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 		const real = { pixels: whole - takes( { ...mix, pixels: 0 } ), geometry: whole - takes( { ...mix, geometry: 0 } ), commands: whole - takes( { ...mix, commands: 0 } ), compositing: whole - takes( { ...mix, other: 0 } ), effects: whole - takes( { ...mix, effects: 0 } ) };
 
-		// If the page needs longer than what is left for the GPU in the last step, nobody can see how long the GPU works meanwhile. The test
-		// assumes the middle, so geometry and draw calls can be wrong by half of the page's time. And what the browser does with the picture comes
-		// after everything the test can ask for.
+		// If the GPU finishes a picture while the page is busy, nobody can see when. The test assumes the middle, so geometry and draw calls can be wrong
+		// by half of the page's time, one too high and the other too low. And what the browser does with the picture comes after everything the test can
+		// ask for.
 
-		const page = mix.before + mix.after, unseen = r.main !== 'pixels' && mix.commands + mix.other < page ? page / 2 + mix.other : 0;
+		const page = mix.before + mix.after, isHidden = ( m ) => ( m.before + m.pixels + m.geometry + m.commands + ( isSeen ? m.other + m.effects : 0 ) ) % takes( m ) < page;
+		const unseen = r.main !== 'pixels' && isHidden( { ...mix, pixels: 0, geometry: 0 } ) || isSeen === false && isHidden( mix ) ? page / 2 + mix.other : 0;
+		if ( unseen > 0.15 * whole + 2 ) loose ++;
 		const gain = Math.max( ...Object.values( real ) ), limit = Math.max( 0.15 * whole + 2, unseen ), wrong = [];
 
-		if ( r.main === null ? gain > limit : real[ r.main ] < gain - limit ) wrong.push( `said ${ r.main }` );
+		if ( r.main === null ? gain > limit : real[ r.main ] < gain - Math.max( limit, 2 * unseen ) ) wrong.push( `said ${ r.main }` );
 		if ( Math.abs( r.frameMs - whole ) > limit ) wrong.push( `${ r.frameMs.toFixed( 1 ) } ms` );
 		if ( r.main !== null && Math.abs( Math.min( r.shares[ r.main ] * whole, whole - refresh ) - real[ r.main ] ) > Math.max( 0.2 * whole, limit ) ) wrong.push( `share ${ r.shares[ r.main ].toFixed( 2 ) }` );
 		if ( wrong.length > 0 ) failures.push( `${ whole.toFixed( 1 ) } ms, ${ wrong.join( ', ' ) }, gains ${ Object.entries( real ).map( ( [ name, ms ] ) => `${ name } ${ ms.toFixed( 1 ) }` ).join( ', ' ) } | ${ JSON.stringify( { ...mix, ...options }, ( key, x ) => typeof x === 'number' ? + x.toFixed( 1 ) : x ) }` );
@@ -100,7 +103,8 @@ test( 'the answer is what gains the most when it is taken away, also if the page
 
 	}
 
-	assert.ok( games > 20 );
+	if ( process.env.SEED ) console.log( `${ games } games, ${ loose } with a larger limit` );
+	assert.ok( games - loose > 20, `${ games } games, but nobody can know the answer in ${ loose } of them` );
 	assert.deepEqual( failures, [], `${ failures.length } of ${ games } games` );
 
 } );
@@ -449,19 +453,22 @@ test( 'names nothing if the gain may be chance', async () => {
 
 test( 'doubt: what may be chance', () => {
 
+	const x = Math.exp( 0.1 ), at = ( ...times ) => times.map( ( t ) => t - 20 ); // 20 ms are added to every time, because timers and the screen make short times jump as well
 	assert.equal( doubt( [ [ 50, 50 ], [ 20, 20 ], [ 10, 10 ] ] ), 0 );
 	assert.equal( doubt( [ [ 50 ], [ 20 ], [ 10 ] ] ), 0 ); // one round tells nothing
-	assert.ok( doubt( [ [ 50, 80 ], [ 20, 50 ], [ 10, 40 ] ] ) < 1e-6 ); // the game has changed, and all steps with it
-	const two = doubt( [ [ 60, 50 ], [ 20, 30 ], [ 10, 10 ] ] );
-	assert.ok( Math.abs( two - 6.96 * 7.0711 ) < 0.05, String( two ) ); // the residuals are +-5, +-5 and 0: a variance of 100 / 2
-	assert.ok( doubt( [ [ 60, 50, 55, 55 ], [ 20, 30, 25, 25 ], [ 10, 10, 10, 10 ] ] ) < two / 3 ); // more rounds, less doubt
+	assert.ok( doubt( [ at( 80, 80 * x ), at( 40, 40 * x ), at( 30, 30 * x ) ] ) < 1e-6 ); // the game has changed, and all steps with it
+	const two = doubt( [ at( 80 * x, 80 ), at( 40, 40 * x ), at( 30, 30 ) ] );
+	assert.ok( Math.abs( two - 6.96 * 0.1 * Math.sqrt( 0.5 ) ) < 1e-6, String( two ) ); // the residuals are +-0.05, +-0.05 and 0: a variance of 0.01 / 2
+	assert.ok( doubt( [ at( 80 * x, 80, 80 * x, 80 ), at( 40, 40 * x, 40, 40 * x ), at( 30, 30, 30, 30 ) ] ) < two / 2 ); // more rounds, less doubt
+	assert.ok( doubt( [ at( 80 * x, 80 ), at( 40, 40 * x ), at( 30, 30 ), at( 30, 30 ), at( 30, 30 ) ] ) < two / 2 ); // more steps as well
+	assert.ok( doubt( [ [ 60, 60 ], [ 40, 40 ], [ 6, 8 ] ] ) < Math.log( 80 / 60 ) ); // two milliseconds are no reason to doubt that 40 is less than 60, although 8 is a third more than 6
+	assert.ok( doubt( [ [ 150, 90 ], [ 21, 20 ], [ 140, 100 ], [ 125, 95 ] ] ) < Math.log( 140 / 40 ) ); // a slow game that jumps, and clearly faster without its effects
 
-	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 83, withoutPixelsMs: 80, oneTriangleMs: 40, gpuMs: [ 83, 80, 20 ], withoutGpuMs: 5, limited: false };
-	assert.equal( judge( { ...base, doubtMs: 39 } ).main, 'geometry' );
-	const unclear = judge( { ...base, doubtMs: 70 } );
-	assert.equal( unclear.main, null );
-	assert.equal( unclear.unclear, true );
-	assert.equal( judge( { ...base, frameMs: 41, withoutPixelsMs: 41, gpuMs: [ 1, 1, 1 ], doubtMs: 70 } ).unclear, false ); // nothing to gain anyway
+	const base = { draws: 700, vertices: 565194, bytes: 0, frameMs: 80, withoutPixelsMs: 77, oneTriangleMs: 40, gpuMs: [ 80, 77, 17 ], withoutGpuMs: 5, limited: false }; // the geometry gains 60 ms: 100 / 40 with the 20 ms
+	assert.equal( judge( { ...base, chance: 0.9, gpuChance: 0.9 } ).main, 'geometry' );
+	for ( const x of [ { chance: 0.93 }, { gpuChance: 0.93 } ] ) { const { main, unclear } = judge( { ...base, ...x } ); assert.deepEqual( [ main, unclear ], [ null, true ] ); }
+	assert.equal( judge( { ...base, withoutPixelsMs: 35, oneTriangleMs: 35, gpuMs: [ 80, 20, 20 ], gpuChance: 9 } ).main, 'pixels' ); // measured without the GPU's times
+	assert.equal( judge( { ...base, frameMs: 41, withoutPixelsMs: 41, gpuMs: [ 1, 1, 1 ], chance: 9 } ).unclear, false ); // nothing to gain anyway
 
 } );
 

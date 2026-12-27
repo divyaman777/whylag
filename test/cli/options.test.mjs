@@ -101,10 +101,14 @@ test( 'why a page did not open, in the words of both browsers', () => {
 	for ( const x of [ 'net::ERR_UNSAFE_PORT', 'Error: deniedPortAccess', 'NS_ERROR_PORT_ACCESS_NOT_ALLOWED' ] ) says( x, /do not open this port/ );
 	for ( const x of [ 'net::ERR_TOO_MANY_REDIRECTS', 'Error: NS_ERROR_REDIRECT_LOOP' ] ) says( x, /without an end/, true );
 	for ( const x of [ 'net::ERR_FILE_NOT_FOUND', 'Error: NS_ERROR_FILE_NOT_FOUND' ] ) says( x, /no such file.*snap store/ );
-	says( 'The browser did not answer within 60 seconds (Page.navigate).', /did not answer in time/ );
+	says( 'net::ERR_INVALID_AUTH_CREDENTIALS', /asks for a name and a password.*https:\/\/name:password@/, true );
+	says( 'The browser did not answer within 60 seconds (browsingContext.navigate).', /did not answer in time, or it asks for a name and a password/ );
+	for ( const x of [ 'Error: NS_ERROR_PHISHING_URI', 'Error: NS_ERROR_MALWARE_URI', 'Error: NS_ERROR_UNWANTED_URI', 'Error: NS_ERROR_HARMFUL_URI' ] ) says( x, /this browser warns of this page/, true );
+	assert.match( didNotOpen( 'http://localhost:5173/', 'Error: SEC_ERROR_UNKNOWN_ISSUER' ).message, /leads to a page whose certificate is not valid.*give the https address itself/ );
 	says( 404, /answered 404 \(not found\)/, true );
 	says( 500, /answered 500\./, true );
 	says( 'net::ERR_SOMETHING_NEW', /net::ERR_SOMETHING_NEW\./ );
+	assert.match( didNotOpen( 'https://ann:secret@a.com/game', 404 ).message, /^https:\/\/a\.com\/game did not open/, 'passwords stay out of the output' );
 
 } );
 
@@ -126,7 +130,9 @@ test( 'wrong options', () => {
 	wrong( [ 'a.com', '--wrong' ], /There is no option --wrong/ );
 	wrong( [ 'a.com', '--wrong=1' ], /There is no option --wrong=1/ );
 	wrong( [ 'a.com', '--second', '5' ], /There is no option --second\. Did you mean --seconds\?/ );
-	wrong( [ 'a.com', '-seconds', '5' ], /There is no option -seconds/ );
+	wrong( [ 'a.com', '-seconds', '5' ], /There is no option -seconds\. Did you mean --seconds\?/ );
+	for ( const x of [ 'headless', 'version', 'help' ] ) wrong( [ 'a.com', '-' + x ], new RegExp( `There is no option -${ x }\\. Did you mean --${ x }\\?` ) ); // -h -e -a ... for parseArgs
+	wrong( [ 'a.com', '-x' ], /There is no option -x\. See/ );
 	wrong( [ 'a.com', '--constructor' ], /There is no option --constructor/ );
 	wrong( [ 'a.com', '--seconds' ], /--seconds needs a number from 1 to 600/ );
 	wrong( [ '--seconds', '--json', 'a.com' ], /--seconds needs a number from 1 to 600/ );

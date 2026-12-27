@@ -495,6 +495,7 @@ test( 'a certificate that nobody has signed', async ( t ) => {
 
 		}
 
+		if ( windows ) return; // it does not reach this computer with such an address
 		const z = await run( name, [ `https://[::ffff:127.0.0.1]:${ secure.port }/game`, '--seconds', '1' ] );
 		assert.match( z.err, /its certificate is not valid\. That is only accepted for addresses on this computer\.\n$/ );
 		assert.equal( z.code, 1 );

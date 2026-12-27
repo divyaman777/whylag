@@ -26,6 +26,8 @@
 //             happens four times in a row, there are new pictures only at every second, third, ... refresh, so that the GPU can keep up
 //   eager     if the next frame is late already, it comes before everything that was ordered after the last frame function (Chrome with a busy
 //             page)
+//   holds     after a picture with at least so many commands, the page stands still after the frame function until the next one may begin (Firefox,
+//             measured in a Unity game with 60,000 draw calls)
 //   embedded  the page is part of another one. `browser.scroll( isVisible )` is what its observer is told
 //
 // The graphics process and the GPU work side by side. The first one builds shaders and, in WebGPU, copies new data, while the GPU draws older
@@ -33,7 +35,7 @@
 
 const flush = () => new Promise( setImmediate.bind( globalThis ) ); // runs all microtasks, also those that queue new ones
 
-export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, left = 1, embedded = false, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, lead = Infinity, clock = 0, nested = 0, steps = false, silent = like === 'chrome' } = {} ) {
+export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahead = 1, commands = Infinity, left = 1, embedded = false, like = 'chrome', first = 'order', sleepy = false, stuck = 0, eager = false, lead = Infinity, clock = 0, nested = 0, steps = false, holds = Infinity, silent = like === 'chrome' } = {} ) {
 
 	const b = {
 		time: 1000, gpuFree: 0, refresh, truth: { shader: 0, read: 0, upload: 0, script: 0, gpu: 0, idle: 0, outside: 0 },
@@ -139,6 +141,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 				frames = new Map( list );
 				for ( const [ id, callback ] of list ) if ( frames.delete( id ) ) await call( 'script', callback, stamp );
 				b.busy( b.cost.layout, 'outside' );
+				if ( queue.at( - 1 ) >= holds ) waitUntil( ends.at( - ahead ) ?? 0, 'gpu' );
 				if ( submitted && like === 'safari' ) waitUntil( prepared, 'gpu' );
 				if ( submitted && steps ) present();
 				submitted = false;

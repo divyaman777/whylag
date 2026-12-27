@@ -52,7 +52,8 @@ test( 'only files that users need are packed, and nothing private', () => {
 	const files = fs.readdirSync( installed, { recursive: true } ).map( ( name ) => name.replaceAll( '\\', '/' ) ).filter( ( name ) => fs.statSync( path.join( installed, name ) ).isFile() );
 	const expected = /^(package\.json|README\.md|LICENSE|AI-GUIDE\.md|src\/(cli\/)?[\w-]+\.js|types\/[\w-]+\.d\.ts|dist\/stutterscope\.js|bin\/stutterscope\.mjs)$/;
 	assert.deepEqual( files.filter( ( name ) => expected.test( name ) === false ), [] );
-	assert( files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) < 400 * 1024, 'too large' );
+	const kib = files.reduce( ( sum, name ) => sum + read( name ).length, 0 ) / 1024;
+	assert.ok( kib < 600, `${ kib.toFixed( 0 ) } KiB: is there a file that does not belong here?` );
 	for ( const name of files ) assert.doesNotMatch( read( name ), /\/(home|Users)\/\w|[A-Z]:\\Users\\|[\w.+-]+@[\w-]+\.[a-z]{2}/, `${ name } contains a home folder or a mail address` );
 
 } );

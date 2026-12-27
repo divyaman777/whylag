@@ -115,7 +115,7 @@ const remove = ( name ) => { try { fs.rmSync( name, { recursive: true, force: tr
 
 const others = () => onWindows ? [] : ( spawnSync( 'pgrep', [ '-f', '--', folder ], { encoding: 'utf8' } ).stdout || '' ).split( '\n' ).filter( Boolean ).map( Number );
 
-const stop = async () => {
+const end = async () => {
 
 	if ( browser === null ) return;
 	const { child, profile, ended } = browser;
@@ -142,7 +142,8 @@ const stop = async () => {
 
 };
 
-let cleaning = null;
+let ending = Promise.resolve(), cleaning = null;
+const stop = () => ending = ending.then( end ); // one after the other: Ctrl+C has to wait for a browser that is just being closed
 const cleanUp = () => cleaning ??= stop().then( () => { if ( folder !== null ) remove( folder ); } ); // once, also when Ctrl+C is pressed twice
 
 // Showing an answer
@@ -207,12 +208,14 @@ const run = async () => {
 			const answer = new Promise( ( resolve ) => { answered = resolve; } );
 			for ( let i = 0; i < 30 && browser !== null && opened.has( address( current ) ) === false; i ++ ) await wait( 100 );
 			if ( browser !== null && opened.has( address( current ) ) === false ) await stop(); // the page did not go on by itself
+			if ( cleaning !== null ) return 1; // somebody has pressed Ctrl+C meanwhile
 			if ( browser === null ) start( program, `http://127.0.0.1:${ server.address().port }${ address( current ) }`, hidden );
 
 			let timer;
 			const page = jobs[ current ], late = new Promise( ( resolve ) => { timer = setTimeout( resolve, 1000 * TIME_LIMIT, 'too late' ); } );
 			const result = await Promise.race( [ answer, browser.ended, late ] );
 			clearTimeout( timer );
+			if ( cleaning !== null ) return 1;
 
 			if ( raw && result?.ua ) fs.appendFileSync( raw, JSON.stringify( { ...result, page, browser: name, at: new Date().toISOString() } ) + '\n' );
 			if ( result?.skipped ) { console.log( `\nskip ${ page }: ${ result.skipped }` ); skipped ++; continue; }

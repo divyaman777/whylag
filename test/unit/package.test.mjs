@@ -179,10 +179,12 @@ const realObjects = async () => {
 		const data = new Uint8Array( 4 * 1048576 );
 		Object.assign( browser.cost, { mibGpu: 8, page: 25 } );
 		browser.addElement( { names: 'menu', style: { backdropFilter: 'blur( 10px )' }, ms: 10 } );
-		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long. An HTML effect lies over it
+		let isOver = false;
+		browser.play( ( i, gl ) => { // everything runs well, then the GPU gets slow and much data comes, the page asks it now and then, and one frame is long. In the end all is well again. An HTML effect lies over it
 
-			browser.cost.pixels = i < 10 ? 3 : 30;
-			if ( i >= 10 ) gl.bufferSubData( 34962, 0, data );
+			const isSlow = i >= 10 && isOver === false;
+			browser.cost.pixels = isSlow ? 30 : 3;
+			if ( isSlow ) gl.bufferSubData( 34962, 0, data );
 			gl.drawArrays( 4, 0, 3 );
 			if ( i % 10 === 5 ) gl.readPixels();
 			browser.busy( i === 15 ? 60 : 1 );
@@ -192,6 +194,8 @@ const realObjects = async () => {
 		const test = scope.testGpu();
 		await browser.run( 30000 );
 		await test;
+		isOver = true;
+		await browser.run( 4000 );
 
 		// An empty value says nothing about its type, so everything has to be there at least once.
 
@@ -206,6 +210,8 @@ const realObjects = async () => {
 		objects.pacing = [ '{ skipped: "number"; stop: "function" } & Record<keyof Pacing, string>', kinds( pacing ) ];
 		pacing.stop();
 		panel.close();
+
+		objects.gaps = [ 'Record<Gap, string>', ( await import( pathToFileURL( path.join( installed, 'src/timeline.js' ) ) ) ).MISSING ];
 
 		const names = '{ diagnose: "function"; showPanel: "function"; paceFrames: "function"; scope: "object" }';
 		vm.runInThisContext( read( 'dist/whylag.js' ) );
@@ -225,7 +231,7 @@ const realObjects = async () => {
 
 	}
 
-	return `import type { Frame, Pacing, Panel, Report, Scope } from 'whylag';\nimport type {} from 'whylag/console';\n\n`
+	return `import type { Frame, Gap, Pacing, Panel, Report, Scope } from 'whylag';\nimport type {} from 'whylag/console';\n\n`
 		+ Object.entries( objects ).map( ( [ name, [ type, value ] ] ) => `export const ${ name }: ${ type } = ${ JSON.stringify( value, null, '\t' ) };\n` ).join( '\n' );
 
 };

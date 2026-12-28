@@ -6,6 +6,8 @@
  * what was going on in a frame, savings() how much shorter the frame would have been without each cause.
  */
 
+import { describeTime, overTime, whatIsMissing } from './timeline.js';
+
 export const CAUSES = {
 	shader: [ 'The page waited for shaders', 'Build shaders before play. In WebGL, do not use a program or ask for LINK_STATUS, uniforms or attributes right after linkProgram: wait with KHR_parallel_shader_compile, or with a fenceSync where it is missing.' ],
 	building: [ 'The browser was building shaders', 'Build all shaders behind the loading screen, or use fewer different ones. During play, ask for only a few at a time.' ],
@@ -640,9 +642,10 @@ function explain( frames, all, usual = new Map() ) {
 /**
  * @param {number} [clock] - Steps of the browser's clock in milliseconds.
  * @param {Object[]} [all] - The same frames and some before them.
+ * @param {Object} [time] - When the recording began and ended (`from`, `to`), and what was not recorded in between, see timeline.js.
  * @return {Object} What the recording says, in numbers.
  */
-export function summarize( frames, slow, low, clock = 0, all = frames ) {
+export function summarize( frames, slow, low, clock = 0, all = frames, { from = 0, to = 0, gaps = [] } = {} ) {
 
 	const times = frames.map( ( f ) => f.dt ), total = add( times, ( ms ) => ms ), seconds = total / 1000;
 	const slowFrames = frames.filter( ( f ) => f.dt > slow ), others = frames.filter( ( f ) => f.dt <= slow ), drawn = frames.filter( ( f ) => f.drew );
@@ -666,7 +669,8 @@ export function summarize( frames, slow, low, clock = 0, all = frames ) {
 		slow, slowFrames: slowFrames.length, slowMs: Math.round( slowMs ), causes, otherFrameMs, otherCauses,
 		framesWithBuilds: frames.filter( ( f ) => f.builds > 0 ).length, mostUploadedMiB: frames.reduce( ( most, f ) => Math.max( most, f.bytes ), 0 ) / MIB,
 		drawCalls: middle( drawn.map( ( f ) => f.orders ) ) ?? 0, objects: middle( drawn.map( ( f ) => f.draws ) ) ?? 0, vertices: middle( drawn.map( ( f ) => f.vertices ) ) ?? 0,
-		drawnOutside: drawn.filter( ( f ) => f.strays > 0 ).length, gpuLagMs: middle( marked.filter( ( f ) => f.lag !== null && f.exact ).map( ( f ) => f.lag ) ) ?? null, gpuMeasured: marked.length > 0, clockMs: isCoarse ? clock : null
+		drawnOutside: drawn.filter( ( f ) => f.strays > 0 ).length, gpuLagMs: middle( marked.filter( ( f ) => f.lag !== null && f.exact ).map( ( f ) => f.lag ) ) ?? null, gpuMeasured: marked.length > 0, clockMs: isCoarse ? clock : null,
+		...overTime( frames, from, to, low ), missing: whatIsMissing( gaps, from, to )
 	};
 
 }
@@ -675,7 +679,8 @@ export function summarize( frames, slow, low, clock = 0, all = frames ) {
 export function describe( r ) {
 
 	const failure = r.error === null ? '' : `The recording ended early because of an error in this tool, please report it: ${ r.error }\n`;
-	if ( r.frames === 0 ) return failure + 'Nothing recorded yet.';
+	const time = describeTime( r );
+	if ( r.frames === 0 ) return `${ failure }Nothing recorded yet. ${ time.missing }`.trim();
 
 	const lines = [ `${ r.fps.toFixed( 1 ) } frames per second over ${ r.seconds.toFixed( 1 ) } s. ${ r.slowFrames } of ${ r.frames } frames took longer than ${ r.slow } ms, the longest ${ Math.round( r.longestFrameMs ) } ms.` ];
 	const list = ( causes, which, frameMs ) => {
@@ -695,6 +700,8 @@ export function describe( r ) {
 
 	};
 
+	if ( time.missing !== '' ) lines.push( time.missing );
+	lines.push( ...time.changes );
 	if ( r.clockMs !== null ) lines.push( `This browser tells the time only in steps of ${ r.clockMs.toFixed( 0 ) } ms, probably to protect against tracking. That is too rough to find causes. Use another browser, or switch this protection off for the test.` );
 	if ( /swiftshader|llvmpipe|softpipe|software|basic render/i.test( r.gpu ) ) lines.push( `The browser draws without a graphics chip (${ r.gpu }). Everything is slow then: check the browser's hardware acceleration and the graphics driver.` );
 	if ( r.drawnFrames === 0 ) lines.push( 'No drawing was seen. A game that draws in a worker or inside another frame of the page has to be checked there. If the page shows no 3D picture at all, check whether WebGL works in this browser.' );

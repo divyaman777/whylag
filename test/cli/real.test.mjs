@@ -172,6 +172,7 @@ for ( const name of names ) {
 			plays( x, /webgpu$/ );
 			const { drawnFrames, frames } = x.pages[ 0 ];
 			assert.ok( drawnFrames > 0.5 * frames, `the graphics device was lost: only ${ drawnFrames } of ${ frames } frames drew something` );
+			assert.deepEqual( x.pages[ 0 ].canvas, [ 300, 150 ] );
 
 		} );
 
@@ -195,11 +196,46 @@ for ( const name of names ) {
 
 	if ( name !== 'chrome' && name !== 'firefox' ) continue; // the relatives of Chrome are driven in the same way
 
+	test( `${ name }: what happens over time`, { skip }, inParts( async ( t ) => {
+
+		await t.test( 'a game that is slow at first and makes its picture smaller then', async () => {
+
+			const { code, out, err } = await run( name, [ `${ server.at }/warms-up`, '--seconds', '8' ] );
+			assert.equal( code, 0, err );
+			assert.match( out, /\nSlowest: second [12] to [456], (\d|1\d|2[0-5]) frames per second\.\n/ ); // it is slow for four seconds, and a busy computer needs a moment before
+			assert.match( out, /\nThe picture changed its size in second [456], from 300 x 150 to 150 x 150\.\n/ );
+			assert.match( out, /, picture 150 x 150\n/ );
+
+		} );
+
+		await t.test( 'a frame that is scrolled out of sight', async () => {
+
+			for ( const page of name === 'chrome' ? [ '/other-scrolled' ] : [ '/scrolled', '/other-scrolled' ] ) { // Chrome goes on with a frame of the same site
+
+				const x = await record( page, { seconds: 7 } ), [ { timeline, longestFrameMs } ] = x.pages, missing = x.pages[ 0 ].missing.filter( ( m ) => m.why !== 'start' );
+				plays( x, /\/game$/ );
+				assert.deepEqual( missing.map( ( m ) => m.why ), [ name === 'firefox' && page === '/other-scrolled' ? 'away' : 'unseen' ] );
+				assert.ok( missing[ 0 ].seconds > 3 && missing[ 0 ].seconds < 5 && longestFrameMs < 1000, JSON.stringify( { missing, longestFrameMs } ) );
+				assert.ok( timeline.length > 6 && timeline.filter( ( s ) => s.frames === 0 ).length >= 2, JSON.stringify( timeline ) );
+
+			}
+
+		} );
+
+	} ) );
+
 	test( `${ name }: difficult pages`, { skip }, inParts( async ( t ) => {
 
 		await t.test( 'another address follows', async () => plays( await record( '/redirect' ), /\/game$/ ) );
 		await t.test( 'the page goes to another one', async () => plays( await record( '/away', { seconds: 2 } ), /\/game$/ ) );
-		await t.test( 'the page loads itself again', async () => { const x = await record( '/reload', { seconds: 2.5 } ); plays( x, /\/reload$/ ); assert.equal( x.pages.length, 2, 'what was recorded before stays' ); } );
+		await t.test( 'the page loads itself again', async () => {
+
+			const x = await record( '/reload', { seconds: 5.5 } );
+			plays( x, /\/reload$/ );
+			assert.equal( x.pages.length, 2, 'what was recorded before stays' );
+			assert.match( x.pages[ 0 ].notes[ 0 ], /^\d\.\d of 5\.5 s are missing, because the page was loaded again after \d\.\d s\. That starts a new recording\.$/ );
+
+		} );
 		await t.test( 'the page asks a question', async () => plays( await record( '/alert' ), /\/alert$/ ) );
 		await t.test( 'the page does not want to be left', async () => plays( await record( '/leave' ), /\/leave$/ ) );
 		await t.test( 'a frame of the same site', async () => plays( await record( '/frame' ), /127\.0\.0\.1:\d+\/game$/ ) );
@@ -600,10 +636,18 @@ for ( const name of names ) {
 
 test( 'chrome: new tabs and workers', { skip: missing( 'chrome' ) }, inParts( async ( t ) => {
 
-	const record = ( page ) => run( 'chrome', [ `${ server.at }${ page }`, '--seconds', '2', '--json' ], { flags: [ '--disable-popup-blocking' ] } );
+	const record = ( page, seconds = 2 ) => run( 'chrome', [ `${ server.at }${ page }`, '--seconds', String( seconds ), '--json' ], { flags: [ '--disable-popup-blocking' ] } );
 	const plays = ( x, address ) => { assert.equal( x.code, 0, x.err ); assert.match( x.pages[ 0 ].address, address ); assert.ok( x.pages[ 0 ].drawnFrames > 1 ); };
 
 	await t.test( 'a new tab', async () => plays( await record( '/popup' ), /\/game$/ ) );
+	await t.test( 'a new tab that covers the game for some seconds', async () => {
+
+		const x = await record( '/covered', 7 ), [ { missing, timeline } ] = x.pages, { why, seconds } = missing.find( ( m ) => m.why !== 'start' ) ?? {};
+		plays( x, /\/covered$/ );
+		assert.deepEqual( [ why, seconds > 2 && seconds < 5 ], [ 'hidden', true ], `${ seconds } seconds` );
+		assert.ok( timeline.filter( ( s ) => s.recordedMs === 0 ).length >= 2 && timeline.at( - 1 ).frames > 0, JSON.stringify( timeline ) );
+
+	} );
 	await t.test( 'a new tab that the page writes itself', async () => plays( await record( '/written' ), /\/written$/ ) );
 	await t.test( 'a worker', async () => {
 

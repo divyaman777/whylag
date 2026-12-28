@@ -11,6 +11,7 @@ import { nobodyPlayed, pressAll } from './click.js';
 import { compare, describeChange, describeRuns, expand, readRuns, setsOf, summaryOf } from './compare.js';
 import { openFirefox } from './firefox.js';
 import { NO_SCREEN } from './launch.js';
+import { watchLives } from './lives.js';
 import { HELP, parse, Problem } from './options.js';
 import { busiest, FRAMES, inWords } from './profile.js';
 import { ABILITIES, isFine, RESET, SNAPSHOT, testGpu, WRONG_PAGE } from './recorder.js';
@@ -181,12 +182,15 @@ async function getsBetter( browser, address, why, { hasWindow, hasCode } ) {
 
 async function record( browser, { seconds, skip, stop, hasClicked, isFirefox } ) {
 
-	const pages = new Map(); // every page keeps its last state, also when it is gone
-	let note = '', cost = 0, isChanged = false;
+	const pages = new Map(), lives = watchLives(); // every page keeps its last state, also when it is gone
+	let note = '', cost = 0, isChanged = false, start = 0; // start: after --skip
 
 	const look = async ( how ) => {
 
-		for ( const x of ( await browser.ask( SNAPSHOT, how ) ).map( pageOf ) ) {
+		const asked = past() - start, answers = ( await browser.ask( SNAPSHOT, how ) ).map( pageOf );
+		lives.saw( answers.filter( Boolean ), asked, past() - start );
+
+		for ( const x of answers ) {
 
 			if ( x === null ) { isChanged = true; continue; }
 			cost = pages.has( x.id ) ? x.ms : 0; // the first time is always slow
@@ -212,7 +216,7 @@ async function record( browser, { seconds, skip, stop, hasClicked, isFirefox } )
 
 	await wait( skip );
 	if ( note !== '' ) throw new Problem( `${ note } The first ${ spell( skip ) } are left out (--skip), so there is no answer.`, noAnswer() );
-	if ( skip > 0 || hasClicked ) await browser.ask( RESET );
+	if ( skip > 0 || hasClicked ) { await browser.ask( RESET ); start = past(); }
 	await wait( seconds, look );
 
 	// If the game stands still just now, that belongs into the answer. It is only known when it goes on. After Ctrl+C nobody wants to wait for long.
@@ -236,7 +240,7 @@ async function record( browser, { seconds, skip, stop, hasClicked, isFirefox } )
 	if ( drawn.length === 0 && isChanged ) throw new Problem( NO_USE );
 	if ( drawn.length === 0 ) throw new Problem( note !== '' ? `${ note } Nothing had been drawn until then.` : await whyNothing( browser, [ ...pages.values() ], isFirefox ), noAnswer() );
 
-	const result = { pages: drawn, notes: [ note ] }, [ { id, report } ] = drawn;
+	const [ { id, report } ] = drawn, result = { pages: drawn, notes: [ note, lives.whatIsLost( id, note !== '' ) ] };
 
 	// The next question: which functions are it?
 

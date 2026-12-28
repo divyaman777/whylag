@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import { CAUSES, describe, HINTS, summarize } from '../explain.js';
 import { judge } from '../gpu-test.js';
+import { MISSING, MOST_SECONDS } from '../timeline.js';
 
 /** The code of the recorder. Every word that it can say stands in there. */
 export const LIBRARY = fs.readFileSync( new URL( '../../dist/whylag.js', import.meta.url ), 'utf8' );
@@ -37,9 +38,17 @@ const isPair = ( x ) => Array.isArray( x ) && x.length === 2 && x.every( Number.
 const isLike = ( example, x ) => x instanceof Object && Object.entries( example ).every( ( [ key, y ] ) => typeof y === 'boolean' ? typeof x[ key ] === 'boolean' : y === null ? isMaybe( x[ key ] ) : Number.isFinite( x[ key ] ) && x[ key ] >= 0 );
 
 const REPORT = { ...summarize( [], 50, 20 ), shadersBuilt: 0, shadersBuiltTwice: 0 }, CAUSE = { share: 0, ms: 0, frames: 0 }, MEASURED = { frameMs: 0, withoutPixelsMs: 0, oneTriangleMs: 0, draws: 0, vertices: 0, bytes: 0 };
-for ( const key of [ 'main', 'causes', 'otherCauses' ] ) delete REPORT[ key ]; // no numbers
+for ( const key of [ 'main', 'causes', 'otherCauses', 'timeline', 'slowest', 'missing' ] ) delete REPORT[ key ]; // no numbers
 
-const isReport = ( r ) => isLike( REPORT, r ) && ( r.late === false || r.gpuFps !== null )
+// What happened over time: seconds that follow each other, a stretch of them, and known words for what is missing
+
+const isSize = ( x ) => isPair( x ) && x.every( ( n ) => Number.isInteger( n ) && n > 0 );
+const isTimeline = ( list ) => Array.isArray( list ) && list.length <= MOST_SECONDS && list.every( ( x, i ) => isLike( { second: 1, frames: 0, longestFrameMs: 0, recordedMs: 0 }, x )
+	&& [ x.second, x.frames, x.recordedMs ].every( Number.isInteger ) && x.second > 0 && x.second === list[ 0 ].second + i && x.recordedMs <= 1000 && ( x.canvas === null || isSize( x.canvas ) ) );
+const isStretch = ( x, list ) => x === null || ( isLike( { from: 1, to: 1, fps: 0 }, x ) && x.from <= x.to && [ x.from, x.to ].every( ( n ) => list.some( ( { second } ) => second === n ) ) );
+const isMissing = ( list ) => Array.isArray( list ) && list.length <= Object.keys( MISSING ).length && list.every( ( x ) => typeof x?.why === 'string' && Object.hasOwn( MISSING, x.why ) && isLike( { seconds: 0 }, x ) );
+
+const isReport = ( r ) => isLike( REPORT, r ) && ( r.late === false || r.gpuFps !== null ) && isTimeline( r.timeline ) && isStretch( r.slowest, r.timeline ) && isMissing( r.missing )
 	&& [ r.causes, r.otherCauses ].every( ( list ) => Array.isArray( list ) && list.every( ( c ) => isCause( c?.cause ) && isLike( CAUSE, c ) && c.calls instanceof Object ) );
 
 /**
@@ -49,11 +58,12 @@ const isReport = ( r ) => isLike( REPORT, r ) && ( r.late === false || r.gpuFps 
 export function pageOf( { id, address, hidden, ms, report } ) {
 
 	if ( Number.isFinite( id ) === false || isReport( report ) === false ) return null;
-	const { gpu, canvas, error, main, causes, otherCauses } = report, url = URL.canParse( address ) ? new URL( address ) : { href: '' };
+	const { gpu, canvas, error, main, causes, otherCauses, timeline, slowest, missing, ...others } = report, url = URL.canParse( address ) ? new URL( address ) : { href: '' };
 	url.username = url.password = '';
 
 	return { id, address: nameOf( url.href, 1000 ), hidden: hidden === true, ms: Number.isFinite( ms ) ? ms : 0,
-		report: { ...numbers( report ), main: isCause( main ) ? main : null, causes: causesOf( causes ), otherCauses: causesOf( otherCauses ), gpu: nameOf( gpu, 200 ), canvas: isPair( canvas ) ? canvas : null, error: error ? nameOf( error, 500 ) || 'unknown' : null, gpuTest: null } };
+		report: { ...numbers( others ), timeline: timeline.map( ( { second, frames, longestFrameMs, recordedMs, canvas } ) => ( { second, frames, longestFrameMs, recordedMs, canvas } ) ),
+			slowest: slowest && { from: slowest.from, to: slowest.to, fps: slowest.fps }, missing: missing.map( ( { why, seconds } ) => ( { why, seconds } ) ), main: isCause( main ) ? main : null, causes: causesOf( causes ), otherCauses: causesOf( otherCauses ), gpu: nameOf( gpu, 200 ), canvas: isPair( canvas ) ? canvas : null, error: error ? nameOf( error, 500 ) || 'unknown' : null, gpuTest: null } };
 
 }
 

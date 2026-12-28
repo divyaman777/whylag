@@ -102,6 +102,18 @@ test( 'a page that crashes and a window that closes still give the answer up to 
 
 } );
 
+test( 'much less was counted than asked for', { skip }, () => {
+
+	const notes = ( told, seconds ) => { const x = run( JSON.stringify( told ), { args: [ '--seconds', String( seconds ), '--json' ] } ); assert.equal( x.status, 0, x.last ); return JSON.parse( x.stdout ).map( ( p ) => p.notes.filter( ( note ) => /missing/.test( note ) ).join() ); };
+	const again = notes( { again: 2.5 }, 5 );
+	assert.equal( again.length, 2, 'both recordings' );
+	for ( const note of again ) assert.match( note, /^2\.\d of 5 s are missing, because the page was loaded again after 2\.\d s\. That starts a new recording\.$/ );
+	assert.match( notes( { lost: 2 }, 4 )[ 0 ], /^(1\.9|2\.0) of 4 s are missing, and the reason is not known\.$/ );
+	assert.match( run( JSON.stringify( { lost: 2 } ), { args: [ '--seconds', '3' ] } ).stdout, /^(1\.9|2\.0) of 3 s are missing, and the reason is not known\.\n\nRecorded without a window/, 'also without --json, before the numbers' );
+	assert.deepEqual( notes( {}, 3 ), [ '' ] );
+
+} );
+
 test( 'an end before --skip is over', { skip }, () => {
 
 	const x = run( 'crash', { args: [ '--skip', '5', '--seconds', '1' ] } );

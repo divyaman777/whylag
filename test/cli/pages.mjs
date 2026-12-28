@@ -35,7 +35,10 @@ const files = {
 	'/game': game(),
 	'/large': game( 'canvas.width = innerWidth; canvas.height = innerHeight;' ),
 	'/nothing': page( '' ),
-	'/reload': game( "if ( ! sessionStorage.again ) setTimeout( () => { sessionStorage.again = 1; location.reload(); }, 1200 );" ),
+	'/reload': game( "if ( ! sessionStorage.again ) setTimeout( () => { sessionStorage.again = 1; location.reload(); }, 2500 );" ),
+	'/warms-up': page( `const canvas = document.getElementById( 'c' ); function warmUp() { ${ work( 60 ) } } ${ draw.replace( 'const frame = () => {', 'const begun = performance.now(), frame = () => { if ( performance.now() - begun < 4000 ) warmUp(); else if ( canvas.width > 150 ) canvas.width = 150;' ) }` ),
+	'/covered': game( "setTimeout( () => { const tab = open(); setTimeout( () => tab.close(), 3000 ); }, 1500 );" ),
+	'/scrolled': page( 'setTimeout( () => scrollTo( 0, 5000 ), 1500 ); setTimeout( () => scrollTo( 0, 0 ), 5500 );', '<iframe src="/game"></iframe><div style="height: 9000px"></div>' ),
 	'/away': page( "setTimeout( () => { location = '/game'; }, 300 );" ),
 	'/alert': game( "setTimeout( () => alert( 'Do you want to play?' ), 300 );" ),
 	'/leave': game( "addEventListener( 'beforeunload', ( e ) => e.preventDefault() );" ),
@@ -127,6 +130,7 @@ const answer = ( q, r ) => {
 
 	const { pathname } = new URL( q.url, 'http://x' );
 	if ( special[ pathname ] ) return special[ pathname ]( q, r );
+	if ( pathname === '/other-scrolled' ) return r.writeHead( 200, html ).end( files[ '/scrolled' ].replace( '/game', `http://localhost:${ q.socket.localPort }/game` ) );
 	if ( pathname === '/other-frame' ) return r.writeHead( 200, html ).end( page( '', `<iframe src="http://localhost:${ q.socket.localPort }/${ q.url.split( '?' )[ 1 ] ?? 'game' }"></iframe>` ) ); // another site than 127.0.0.1
 	if ( pathname === '/other-link' ) return r.writeHead( 200, html ).end( page( '', `<a href="http://localhost:${ q.socket.localPort }/game">Play now</a>` ) );
 	if ( files[ pathname ] === undefined ) return r.writeHead( 404, html ).end( '<!doctype html><title>test</title>Not found' );

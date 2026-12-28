@@ -34,6 +34,12 @@ report.main.toUpperCase();
 console.log( report.canvas[ 0 ] );
 // @ts-expect-error - a picture has two sizes
 console.log( report.canvas?.[ 2 ] );
+// @ts-expect-error - null if the speed hardly changed
+console.log( report.slowest.from );
+// @ts-expect-error - null if nothing was drawn in this second
+console.log( report.timeline[ 0 ]!.canvas[ 0 ] );
+// @ts-expect-error - there is no such reason
+console.log( report.missing.some( ( x ) => x.why === 'asleep' ) );
 // @ts-expect-error - null if the browser cannot tell
 report.gpuLagMs.toFixed();
 // @ts-expect-error - null if the browser cannot tell

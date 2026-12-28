@@ -1,6 +1,6 @@
 // Every use in this file is right, so it must compile without an error. It is only checked, never run.
 import { diagnose, paceFrames, showPanel } from 'whylag';
-import type { Cause, CauseShare, DiagnoseOptions, Frame, GpuTest, Pacing, Panel, PanelOptions, Report, Scope } from 'whylag';
+import type { Cause, CauseShare, DiagnoseOptions, Frame, Gap, GpuTest, Pacing, Panel, PanelOptions, Report, Scope, Second } from 'whylag';
 import type {} from 'whylag/console';
 
 // The compiler accepts this only if both types are exactly the same. `any` is not the same as anything else.
@@ -43,6 +43,12 @@ same<Report[ 'gpuLagMs' ], number | null>( true );
 same<Report[ 'gpuFps' ], number | null>( true );
 same<Report[ 'gpuTest' ], GpuTest | null>( true );
 same<Report[ 'error' ], string | null>( true );
+same<Report[ 'timeline' ], Second[]>( true );
+same<Second[ 'canvas' ], Report[ 'canvas' ]>( true );
+same<Report[ 'missing' ], { why: Gap; seconds: number }[]>( true );
+
+for ( const { second, frames, longestFrameMs, recordedMs } of report.timeline ) console.log( second + frames + longestFrameMs + recordedMs );
+if ( report.slowest !== null ) console.log( report.slowest.from + report.slowest.to + report.slowest.fps );
 
 if ( report.canvas !== null ) {
 

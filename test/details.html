@@ -105,6 +105,15 @@ check( 'one draw call with three vertices per frame', r.drawCalls === 1 && r.ver
 check( 'names the graphics chip', r.gpu.length > 3, r.gpu );
 check( 'knows the size of the picture', String( r.canvas ) === '64,64', r.canvas );
 
+scope.reset();
+await wait( 1100 );
+canvas.width = 32;
+await wait( 300 );
+r = scope.report();
+check( 'sees that the picture gets smaller', scope.text().includes( 'The picture changed its size in second 2, from 64 x 64 to 32 x 64.' ), r.timeline );
+check( 'every frame belongs to a second', r.timeline.length === 2 && r.timeline[ 0 ].frames + r.timeline[ 1 ].frames === r.frames && r.missing.length === 0, [ r.frames, r.timeline.length, r.missing ] );
+canvas.width = 64;
+
 const multi = gl.getExtension( 'WEBGL_multi_draw' );
 
 if ( multi !== null ) {

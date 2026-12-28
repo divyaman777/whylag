@@ -207,7 +207,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	class Context {
 
-		constructor() { this.lost = false; this.losses = 0; this.error = 0; this.on = false; this.program = null; this.box = [ 0, 0, 1280, 720 ]; this.drawingBufferWidth = 1280; this.drawingBufferHeight = 720; }
+		constructor() { this.lost = false; this.losses = 0; this.error = 0; this.on = false; this.program = null; this.box = [ 0, 0, 1280, 720 ]; this.canvas = null; }
 		isContextLost() { return this.lost; }
 		lose() { this.lost = true; this.losses ++; } // everything that was created before is gone for ever, also when the context comes back
 		restore() { this.lost = false; }
@@ -445,7 +445,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	for ( const [ name, value ] of Object.entries( globals ) ) Object.defineProperty( globalThis, name, { value, configurable: true, writable: true } );
 
 	b.context = webgl1 ? new Context() : new Context2();
-	b.context.canvas = new HTMLCanvasElement();
+	b.context.canvas = Object.assign( new HTMLCanvasElement(), { width: 1280, height: 720 } );
 	b.device = new GPUDevice();
 	b.gpuCanvas = Object.assign( new GPUCanvasContext(), { canvas: { width: 1280, height: 720 } } );
 	b.native = globals;

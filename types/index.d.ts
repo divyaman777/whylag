@@ -40,6 +40,34 @@ export interface CauseShare {
 	next: { cause: Cause; frameMs: number } | null;
 }
 
+/** One second of a recording. */
+export interface Second {
+	/** Its number. The first one is 1. */
+	second: number;
+	/** Frames that began in this second. All seconds together have as many as the report. */
+	frames: number;
+	/** The longest of these frames. It can reach into the next seconds. 0 if there is none. */
+	longestFrameMs: number;
+	/** How much of this second was recorded, up to 1000. It is less in the last one, and if something is missing, see `missing` of the report. */
+	recordedMs: number;
+	/** Size of the picture in pixels, at the end of this second. `null` if none was drawn. */
+	canvas: [ width: number, height: number ] | null;
+}
+
+/**
+ * Why some time is not in a recording:
+ *
+ * - `hidden`: the window was hidden, minimised or covered by another one
+ * - `unseen`: the game is embedded in another page and was scrolled out of sight
+ * - `away`: probably the same, but the browser does not say it. There was no new picture for a long time although nothing was busy
+ * - `question`: the page had asked something (`alert`, `confirm`, `prompt`, `print`) and waited for the answer
+ * - `test`: `testGpu()` was running
+ * - `timing`: the recorder had timed every single call, and that would make these frames look slower than they are
+ * - `start`: the page had not shown its first picture yet
+ * - `old`: the recording is long, and only its last part is kept
+ */
+export type Gap = 'hidden' | 'unseen' | 'away' | 'question' | 'test' | 'timing' | 'start' | 'old';
+
 /** What was recorded, in numbers. All lengths are in milliseconds. */
 export interface Report {
 	/** The cause that matters most. `null`: nothing was too slow, or the browser hides the exact time, see `clockMs`. */
@@ -51,7 +79,7 @@ export interface Report {
 	 * `building` while shaders are built, even if no frame is long.
 	 */
 	late: boolean;
-	/** Length of all these frames together. Time in a hidden tab does not count. */
+	/** Length of all these frames together. Time in a hidden tab does not count, see `missing`. */
 	seconds: number;
 	/** Number of frames. A few can be left out, see `frames()` of the recorder. */
 	frames: number;
@@ -103,8 +131,20 @@ export interface Report {
 	clockMs: number | null;
 	/** Name of the graphics chip. Empty if unknown. */
 	gpu: string;
-	/** Size of the picture in pixels. `null` if unknown. */
+	/** Size of the picture in pixels, at the end. If the game draws into several canvases, the largest one counts. `null` if unknown. */
 	canvas: [ width: number, height: number ] | null;
+	/**
+	 * How the speed changed over time: an entry for every second since the start or the last `reset()`, or for the last ones if `seconds` was given.
+	 * Never more than the last 3600.
+	 */
+	timeline: Second[];
+	/**
+	 * The stretch that a player would call slow: the first and the last second of it, and its frames per second. That is where three seconds together
+	 * have at least a fifth fewer frames than the three fastest ones, and their frames are longer than the option `low`. `null`: there is none.
+	 */
+	slowest: { from: number; to: number; fps: number } | null;
+	/** How many seconds are missing in this recording and why, the most important reason first. Empty if it is nothing worth mentioning. */
+	missing: { why: Gap; seconds: number }[];
 	/** Last result of `testGpu()`. `null` if it has not run since the start or the last `reset()`. */
 	gpuTest: GpuTest | null;
 	/** An error in WhyLag itself. The game goes on, but the recording ended there. `null`: there was none. */

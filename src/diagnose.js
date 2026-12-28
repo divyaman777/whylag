@@ -117,6 +117,9 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	let asked = 0, since = 0, pending = 0, callsThen = 0;
 	let inner = false; // inside a function that is measured already, or that belongs to this tool
 	let context = null, device = null, gpuName = '', stepMs = null;
+	let begun = now(), replied = 0, seenAgain = 0; // when the recording has begun; when somebody last replied to a question, and when the game last came back into sight
+	let latest = null; // the last picture that was drawn, see see()
+	const gaps = []; // what was not recorded since the recording has begun, see lose()
 
 	// What is known about a frame. Times are milliseconds.
 	//
@@ -138,11 +141,12 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//   New shaders   builds: how many. fresh: the browser may be building some for this frame. creating: or for an older one.
 	//   Drawing       drew: something was drawn, the first at `drewAt`. draws: objects. orders: draw calls of the page, one can draw many objects.
 	//                 sealed: objects whose vertices only the GPU knows, or that cannot be changed. strays: drawn outside the frame function.
+	//                 picture: the largest one that was drawn, see see().
 	//   This tool     hidden: not to be counted. test: from testGpu(). old: from before the last reset(). building, sending, stalled, blocked,
 	//                 drawing, mixed, single: see findExtras().
 
 	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, timed: timing > 0 ? 0 : null, untimed: 0, stopped: 0, strayStopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
-		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false } );
+		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false, picture: null } );
 
 	// Pipelines that are being built while the page goes on. Firefox and Safari build them one after the other with drawing, so one is enough to
 	// stop the picture. Chrome builds them beside everything else, until all threads are busy with them: measured on a computer with 12 threads, 4 at
@@ -453,6 +457,23 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	const fresh = ( target ) => { work( target ); frame.fresh = true; };
 	const builds = ( target ) => { fresh( target ); frame.builds ++; built ++; };
 
+	// How large the picture is. For `drawingBufferWidth`, Firefox has to ask its graphics process after every change, and the page would wait there
+	// (0.8 ms with 3,000 draw calls on their way, measured in Firefox 161). So the size of the canvas counts, which every browser knows at once. A game
+	// can draw into several canvases. Then the largest one is its picture. Each frame only gets a reference to it, and a picture is a new object when its
+	// size has changed. `of` tells which ones belong together.
+
+	const pictures = new WeakMap(); // the context of a canvas -> its picture
+
+	const see = ( target ) => {
+
+		const { width, height } = target.canvas ?? {};
+		if ( ! ( Number.isInteger( width ) && Number.isInteger( height ) && width > 0 && height > 0 ) ) return;
+		let picture = pictures.get( target );
+		if ( picture?.width !== width || picture.height !== height ) { picture = { width, height, of: picture?.of ?? {} }; pictures.set( target, picture ); }
+		if ( frame.picture === null || frame.picture.of === picture.of || width * height > frame.picture.width * frame.picture.height ) frame.picture = picture;
+
+	};
+
 	// WebGL
 
 	const watchDraws = ( owner, contextOf ) => {
@@ -697,7 +718,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	} );
 
 	replace( Queue, 'submit', ( original ) => function () { drew( this, 0, 0 ); return passOn( original, this, arguments ); } );
-	replace( gpu( 'GPUCanvasContext' ), 'getCurrentTexture', ( original ) => function () { if ( this?.canvas ) canvases.add( this.canvas ); return passOn( original, this, arguments ); } );
+	replace( gpu( 'GPUCanvasContext' ), 'getCurrentTexture', ( original ) => function () { if ( this?.canvas ) { canvases.add( this.canvas ); see( this ); } return passOn( original, this, arguments ); } );
 
 	for ( const name of [ 'draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect' ] ) {
 
@@ -765,7 +786,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 			} else {
 
-				if ( target.canvas ) canvases.add( target.canvas );
+				if ( target.canvas ) { canvases.add( target.canvas ); if ( frame.drew ) see( target ); }
 				if ( target.fenceSync === undefined ) { frame.blind = true; continue; } // WebGL 1 cannot tell when the GPU has finished
 
 				// Safari builds missing shaders inside fenceSync().
@@ -964,21 +985,54 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
-	const observer = embedded && page.documentElement && root.IntersectionObserver ? new root.IntersectionObserver( ( list ) => {
+	const observer = embedded && root.IntersectionObserver ? new root.IntersectionObserver( ( list ) => {
 
 		const { isIntersecting, boundingClientRect: r } = list[ list.length - 1 ];
+		if ( unseen ) seenAgain = now();
 		unseen = isIntersecting === false && r.bottom > 0 && r.top < root.innerHeight && r.right > 0 && r.left < root.innerWidth; // not if the game's page itself was scrolled
 
 	} ) : null;
 
-	observer?.observe( page.documentElement );
+	// The command starts this before the page has any element, but not before its first picture.
+
+	if ( observer !== null ) raf.call( root, () => { if ( running && page.documentElement ) observer.observe( page.documentElement ); } );
+
+	// Why the frame that is under way does not count, or null. The words are explained in timeline.js.
+
+	const whyLost = ( isLongAway ) => {
+
+		if ( last === 0 ) return frame.hidden ? 'hidden' : 'start'; // nothing was shown yet
+		if ( frame.hidden ) return replied > last ? 'question' : 'hidden';
+		return isLongAway === false ? null : unseen || seenAgain > last ? 'unseen' : 'away';
+
+	};
+
+	const lose = ( why, to ) => {
+
+		const from = last === 0 ? begun : last, before = gaps[ gaps.length - 1 ];
+		if ( before?.[ 0 ] === why && before[ 2 ] === from ) before[ 2 ] = to; else gaps.push( [ why, from, to ] );
+
+	};
+
+	// Only the last frames of a long recording are kept.
+
+	const shorten = () => {
+
+		frames = frames.slice( - KEEP );
+		const { t } = frames[ 0 ];
+		while ( gaps.length > 0 && gaps[ 0 ][ 1 ] < t ) gaps.shift(); // what was missing there belongs to this now
+		gaps.unshift( [ 'old', begun, t ] );
+
+	};
 
 	const change = ( t ) => {
 
 		copied( t );
 		frame.dt = t - last;
 		away = isAway( frame, frame.dt );
-		if ( last > 0 && frame.hidden === false && away === false ) frames.push( frame );
+		const why = whyLost( away );
+		if ( why === null ) frames.push( frame ); else lose( why, t );
+		if ( frame.picture !== null ) latest = frame.picture;
 		last = t;
 		frame = begin( t );
 
@@ -992,7 +1046,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		if ( late ) { ask(); askNow( t ); } // a longer piece of work right before this frame
 		plan( t );
 		change( t );
-		if ( frames.length > 1.2 * KEEP ) frames = frames.slice( - KEEP );
+		if ( frames.length > 1.2 * KEEP ) shorten();
 		lastTime = time;
 		if ( longest > 0 ) { expected = slowest; doubts = DOUBTS; } else if ( doubts > 0 && -- doubts === 0 ) expected = 0;
 		questions = longest = 0;
@@ -1062,7 +1116,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	// The page stands still until the player has answered. That is no stutter either.
 
-	for ( const name of [ 'alert', 'confirm', 'prompt', 'print' ] ) replace( root, name, ( original ) => function () { try { return original.apply( this, arguments ); } finally { frame.hidden = true; } } );
+	for ( const name of [ 'alert', 'confirm', 'prompt', 'print' ] ) replace( root, name, ( original ) => function () { try { return original.apply( this, arguments ); } finally { frame.hidden = true; replied = now(); } } );
 
 	// Browsers stop hidden pages. That is no stutter.
 
@@ -1147,14 +1201,33 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		for ( let i = from - 1; i >= 0 && known.length < ENOUGH; i -- ) if ( frames[ i ].timed !== null && frames[ i ].pause > 0 ) known.push( frames[ i ] );
 		findStops( list, known );
 
-		const own = list.filter( isWanted ), undistorted = own.filter( ( f ) => isDistorted( f ) === false );
-		return { wanted: undistorted.length > 0 ? undistorted : own, all: list };
+		const own = list.filter( isWanted ), undistorted = own.filter( ( f ) => isDistorted( f ) === false ), wanted = undistorted.length > 0 ? undistorted : own;
+		return { wanted, all: list, time: { from: Math.max( begun, since ), to: t, gaps: notRecorded( t, frames.slice( from ).filter( ( f ) => f.test && isWanted( f ) ), own.length > wanted.length ? own.filter( isDistorted ) : [] ) } };
 
 	};
 
-	const summary = ( { wanted, all } ) => summarize( wanted, slow, low, clockStep(), all );
-	const report = ( seconds ) => ( { ...summary( recorded( seconds ) ), shadersBuilt: built, shadersBuiltTwice: repeated, gpuTest, error: broken,
-		gpu: findGpu(), canvas: context?.drawingBufferWidth === undefined ? null : [ context.drawingBufferWidth, context.drawingBufferHeight ] } );
+	// Everything that is not in the report: `gaps`, the frames of testGpu(), those that are left out because every call was timed, and the frame that is
+	// under way.
+
+	const notRecorded = ( t, tested, timed ) => {
+
+		const why = last > 0 && frame.test ? 'test' : whyLost( isAway( frame, t - last ) );
+		return [ ...gaps, ...tested.map( ( f ) => [ 'test', f.t, f.t + f.dt ] ), ...timed.map( ( f ) => [ 'timing', f.t, f.t + f.dt ] ), ...( why === null ? [] : [ [ why, last === 0 ? begun : last, t ] ] ) ];
+
+	};
+
+	const summary = ( { wanted, all, time } ) => summarize( wanted, slow, low, clockStep(), all, time );
+	const report = ( seconds ) => { const r = summary( recorded( seconds ) ); return { ...r, shadersBuilt: built, shadersBuiltTwice: repeated, gpuTest, error: broken, gpu: findGpu(), canvas: sizeOf( r.timeline ) }; };
+
+	// The last size of the picture. If nothing was drawn in this part of the recording, the one from before. It is a copy, because Firefox sends an object
+	// that is twice in an answer only once to the command.
+
+	const sizeOf = ( timeline ) => {
+
+		const last = timeline.filter( ( s ) => s.canvas !== null ).pop(), picture = frame.picture ?? latest;
+		return last ? [ ...last.canvas ] : picture && [ picture.width, picture.height ];
+
+	};
 
 	// Some frames are kept: the reason for a long frame can be in one that came before it. The frame that is under way is cut in two.
 
@@ -1167,6 +1240,8 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		earlier = lastMarked( frames, frames.length - LEAD ) ?? earlier;
 		frames = frames.slice( - LEAD );
 		for ( const f of frames ) f.old = true;
+		begun = t;
+		gaps.length = 0;
 		built = repeated = 0;
 		gpuTest = null;
 

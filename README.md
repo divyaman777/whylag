@@ -39,6 +39,8 @@ It needs Node.js 22 or later.
 
 The answer names the cause and the functions that took the most time. If the game was slower for a while, it also names this stretch, for example `Slowest: second 7 to 10, 21 frames per second.` Seconds count from the opening of the page, or from the end of `--skip`. If a part of the recording is missing, it says why. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
 
+That test needs a slow moment. If the game runs faster at the end than where it was slow, the command waits up to 20 seconds for one. Go back to the slow place meanwhile, if you can. If none comes, the answer says so and names, where possible, the `--seconds` with which the recording ends in the slow part.
+
 **Did a change help?** Record the game before and after it, three times each, and compare:
 
 ```
@@ -84,6 +86,8 @@ const scope = diagnose();
 console.log( scope.text() );          // or scope.report() for the numbers
 console.log( await scope.testGpu() ); // what keeps the GPU busy
 ```
+
+`testGpu( { wait: 20 } )` waits up to 20 seconds until the game is as slow again as it was in the recording.
 
 Types for TypeScript are included.
 

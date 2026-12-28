@@ -35,7 +35,7 @@ Do not promise the user the gain in `share`. If the page and the GPU need nearly
 | `outside` | The page is busy outside its frame function | Look at timers, events, `JSON.parse`, image decoding and object creation per frame |
 | `idle` | Nothing is busy with the game | Look at `gpuTest`: `effects` or `compositing` is the reason, or if its `main` is null, a frame limit in the code, the browser or the screen |
 
-`gpuTest` is the result of a test at the end. Its `main` says what made the pictures come faster when it was left out:
+`gpuTest` is the result of a test at the end. If its `faster` is true, the game was faster during the test than where the recording was slow. Then `main` is null, and the test says nothing about the problem: change nothing because of it. If its `text` names a `--seconds`, record again with that. Otherwise, `main` says what made the pictures come faster when it was left out:
 
 | `gpuTest.main` | What to change |
 |---|---|

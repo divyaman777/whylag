@@ -549,7 +549,7 @@ for ( const name of names ) {
 			[ 'somebody, and the game is in a worker', '/worker', false, () => press( isPage ) ],
 			[ 'somebody in a frame of another site', '/other-frame', false, () => press( ( view ) => isPage( view ) === false ) ],
 			[ 'a click has led to a page of another site', '/other-link', false, () => pressAll( browser, [ 'Play now' ] ) ],
-			[ 'the page is a new one now, and nobody knows why', '/reload', false, () => sleep( 1200 ) ]
+			[ 'the page is a new one now, and nobody knows why', '/reload', false, async () => { for ( let i = 0; i < 100 && ( await browser.ask( 'sessionStorage.again' ) ).includes( '1' ) === false; i ++ ) await sleep( 100 ); } ]
 		].entries() ) await t.test( title, async () => {
 
 			await open( browser, [ `http://site${ i }.localhost:${ server.port }${ page }` ] ); // always another site, because browsers remember a click for the next page of the same one

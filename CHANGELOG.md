@@ -30,7 +30,7 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 - `testGpu()` blamed the draw calls if the game got faster by itself during the test.
 - `canvas` was null in WebGPU. With several canvases, the largest one counts now.
 - **Firefox did not always open the game on a very busy computer with Windows,** and the command stopped with `Expected "context" to be a string`. Its first tab was not connected to its window then, and it stayed like that. Or Firefox stopped answering during the start. This happened in 6 of 68 starts, always three at a time. Now the command notices it and starts Firefox again.
-- With the command in Chrome, a game in a frame of another site that was scrolled out of sight was said to freeze.
+- With the command in Chrome, a game in a frame of another site that was scrolled out of sight was said to freeze. On Windows, the report named four seconds of JavaScript (`outside`) that nobody had run.
 
 ## [1.0.2] - 2026-12-28
 

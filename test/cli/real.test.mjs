@@ -212,11 +212,12 @@ for ( const name of names ) {
 
 			for ( const page of name === 'chrome' ? [ '/other-scrolled' ] : [ '/scrolled', '/other-scrolled' ] ) { // Chrome goes on with a frame of the same site
 
-				const x = await record( page, { seconds: 7 } ), [ { timeline, longestFrameMs } ] = x.pages, missing = x.pages[ 0 ].missing.filter( ( m ) => m.why !== 'start' );
+				const x = await record( page, { seconds: 9 } ), [ { timeline, longestFrameMs } ] = x.pages, missing = x.pages[ 0 ].missing.filter( ( m ) => m.why !== 'start' );
+				const seen = JSON.stringify( { missing: x.pages[ 0 ].missing, longestFrameMs, timeline } );
 				plays( x, /\/game$/ );
-				assert.deepEqual( missing.map( ( m ) => m.why ), [ name === 'firefox' && page === '/other-scrolled' ? 'away' : 'unseen' ] );
-				assert.ok( missing[ 0 ].seconds > 3 && missing[ 0 ].seconds < 5 && longestFrameMs < 1000, JSON.stringify( { missing, longestFrameMs } ) );
-				assert.ok( timeline.length > 6 && timeline.filter( ( s ) => s.frames === 0 ).length >= 2, JSON.stringify( timeline ) );
+				assert.deepEqual( missing.map( ( m ) => m.why ), [ name === 'firefox' && page === '/other-scrolled' ? 'away' : 'unseen' ], seen );
+				assert.ok( missing[ 0 ].seconds > 3 && missing[ 0 ].seconds < 5 && longestFrameMs < 1000, seen );
+				assert.ok( timeline.length > 6 && timeline.filter( ( s ) => s.frames === 0 ).length >= 2, seen );
 
 			}
 

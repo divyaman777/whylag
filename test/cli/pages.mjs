@@ -38,7 +38,7 @@ const files = {
 	'/reload': game( "if ( ! sessionStorage.again ) setTimeout( () => { sessionStorage.again = 1; location.reload(); }, 2500 );" ),
 	'/warms-up': page( `const canvas = document.getElementById( 'c' ); function warmUp() { ${ work( 60 ) } } ${ draw.replace( 'const frame = () => {', 'const begun = performance.now(), frame = () => { if ( performance.now() - begun < 4000 ) warmUp(); else if ( canvas.width > 150 ) canvas.width = 150;' ) }` ),
 	'/covered': game( "setTimeout( () => { const tab = open(); setTimeout( () => tab.close(), 3000 ); }, 1500 );" ),
-	'/scrolled': page( 'setTimeout( () => scrollTo( 0, 5000 ), 1500 ); setTimeout( () => scrollTo( 0, 0 ), 5500 );', '<iframe src="/game"></iframe><div style="height: 9000px"></div>' ),
+	'/scrolled': page( 'onload = () => { setTimeout( () => scrollTo( 0, 5000 ), 1500 ); setTimeout( () => scrollTo( 0, 0 ), 5500 ); };', '<iframe src="/game"></iframe><div style="height: 9000px"></div>' ), // the game has begun then
 	'/away': page( "setTimeout( () => { location = '/game'; }, 300 );" ),
 	'/alert': game( "setTimeout( () => alert( 'Do you want to play?' ), 300 );" ),
 	'/leave': game( "addEventListener( 'beforeunload', ( e ) => e.preventDefault() );" ),

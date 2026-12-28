@@ -97,6 +97,10 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 	b.scroll = ( isVisible, top = 0 ) => { for ( const { callback } of observers ) callback( [ { isIntersecting: isVisible, boundingClientRect: { top, bottom: top + 720, left: 0, right: 1280 } } ] ); };
 	b.observers = observers;
 
+	/** Chrome lets all timers of a frame of another site wait for the next full second while it is out of sight (measured in version 159). */
+	let dozing = false;
+	b.doze = ( isDozing ) => { dozing = isDozing; if ( isDozing === false ) for ( const task of tasks ) if ( task.due !== undefined ) task.time = Math.max( b.time, task.due ); };
+
 	const flying = [], hertz = Math.round( 1000 / refresh ), divisors = Array.from( { length: hertz }, ( _, i ) => i + 1 ).filter( ( n ) => hertz % n === 0 );
 	let every = 1, stalls = 0, costs = [], changed = 0, shownAt = 0, longest = 0; // longest: the longest submit() for the next picture. That is what WebKit takes for its cost
 
@@ -417,8 +421,10 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 		cancelAnimationFrame( id ) { frames.delete( id ); },
 		setTimeout( callback, ms = 0, ...args ) {
 
-			const own = level + 1, late = nested > 0 && own > 5 ? nested - ( b.time + ms ) % nested : 0;
-			return post( 'timer', b.time + ms + late, () => { level = own; try { callback( ...args ); } finally { level = 0; } } ).id;
+			const own = level + 1, due = b.time + ms, late = dozing ? 1000 - due % 1000 : nested > 0 && own > 5 ? nested - due % nested : 0;
+			const task = post( 'timer', due + late, () => { level = own; try { callback( ...args ); } finally { level = 0; } } );
+			if ( dozing ) task.due = due;
+			return task.id;
 
 		},
 		MessageChannel: class { constructor() { this.port1 = { onmessage: null, close: () => { this.port1.onmessage = null; } }; this.port2 = { postMessage: ( data ) => post( 'message', b.time, () => this.port1.onmessage?.( { data } ) ) }; } },

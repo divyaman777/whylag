@@ -326,6 +326,40 @@ test( 'an embedded game that was scrolled out of sight, and one of which nobody 
 
 } );
 
+test( 'in Chrome, the news that a frame is in sight again can come before its first picture', async () => {
+
+	// Measured in Chrome 159 on Windows: no picture for 4 seconds, only one timer per second, the news after 4000 ms and the picture after 4017. On Linux,
+	// the picture came first.
+
+	for ( const isNewsFirst of [ true, false ] ) {
+
+		browser = fakeBrowser( { embedded: true, refresh: 1000 / 60 } );
+		scope = diagnose();
+		browser.play( ( i, gl ) => triangle( gl ) );
+		await browser.run( 200 );
+		scope.reset();
+		await browser.run( 2000 );
+		browser.scroll( false );
+		browser.doze( true );
+		browser.refresh = 4017;
+		await browser.run( 4000 );
+		browser.doze( false );
+		if ( isNewsFirst ) browser.scroll( true );
+		browser.refresh = 1000 / 60;
+		await browser.run( 20 );
+		if ( isNewsFirst === false ) browser.scroll( true );
+		await browser.run( 3000 );
+		const r = scope.report();
+		assert.deepEqual( Object.keys( reasons( r ) ), [ 'unseen' ], JSON.stringify( { isNewsFirst, main: r.main, longest: r.longestFrameMs } ) );
+		near( reasons( r ).unseen, 4, 0.1 );
+		assert.ok( r.main === null && r.longestFrameMs < 50 );
+		scope.stop();
+		browser.close();
+
+	}
+
+} );
+
 test( 'the test of the GPU', async () => {
 
 	start();

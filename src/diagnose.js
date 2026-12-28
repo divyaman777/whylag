@@ -981,7 +981,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	const isAway = ( f, ms ) => {
 
-		if ( ms <= slow || unseen ) return ms > slow;
+		if ( ms <= slow || unseen || seenAgain > last ) return ms > slow; // the news that it is in sight again can come before the first picture
 		return ( embedded || page === undefined ) && ms > ( away ? slow : AWAY ) && f.idle > 0.9 * ms && [ f, ...frames.slice( - 2 ) ].some( ( x ) => x.fresh || x.creating ) === false;
 
 	};

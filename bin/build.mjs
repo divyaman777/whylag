@@ -25,7 +25,9 @@ const pack = ( file ) => {
 export const bundle = () => {
 
 	done.clear();
-	return `// WhyLag: paste this into the console of a running web game. It adds a small panel that says why the game stutters.
+	const { version } = JSON.parse( fs.readFileSync( new URL( 'package.json', root ), 'utf8' ) );
+	return `// WhyLag ${ version } | MIT License | https://github.com/divyaman777/whylag
+// Paste this into the console of a running web game. It adds a small panel that says why the game stutters.
 // Nothing leaves your computer.
 ( () => {
 

@@ -2,6 +2,16 @@
 
 Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-28
+
+The first version on npm. The code does the same as in 1.0.2.
+
+### Changed
+
+- `npx whylag` and `npm install whylag` replace the long commands that fetched it from GitHub. Git is not needed any more.
+- `dist/whylag.js` names its version and its license in the first line.
+- `SECURITY.md` says plainly that you cannot count on the browser's warning about dangerous pages.
+
 ## [1.0.2] - 2026-12-28
 
 ### Fixed

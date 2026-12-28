@@ -19,12 +19,10 @@ An FPS counter tells you *that* a game is slow. This tells you *why*, so you fix
 
 ## Three ways to use it
 
-It is not on npm yet. `npx` gets it from GitHub.
-
 **1. Check any game with one command.** It opens the game in a fresh window of your installed browser. Play until it closes.
 
 ```
-npx --allow-git=root github:divyaman777/whylag https://example.com/game --skip 10 --seconds 30
+npx whylag https://example.com/game --skip 10 --seconds 30
 ```
 
 | Option | What it does |
@@ -34,7 +32,7 @@ npx --allow-git=root github:divyaman777/whylag https://example.com/game --skip 1
 | `--browser firefox` | `chrome`, `edge`, `chromium`, `firefox`, or the path of one |
 | `--json` | Prints all numbers, for scripts and AI coding tools |
 
-It needs Node.js 22 or later, and Git. npm 12 allows packages from GitHub only with `--allow-git=root`; older versions ignore it.
+It needs Node.js 22 or later.
 
 The answer names the cause and the functions that took the most time. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
 
@@ -43,7 +41,7 @@ The answer names the cause and the functions that took the most time. If the gra
 **3. Build it into your game.**
 
 ```
-npm install --allow-git=root github:divyaman777/whylag
+npm install whylag
 ```
 
 ```js
@@ -63,7 +61,7 @@ console.log( scope.text() );          // or scope.report() for the numbers
 console.log( await scope.testGpu() ); // what keeps the GPU busy
 ```
 
-Types for TypeScript are included. With npm 12, also write `allow-git=root` into the file `.npmrc` of your project: `npm ci` needs it.
+Types for TypeScript are included.
 
 ## What it can tell you
 
@@ -122,7 +120,7 @@ if ( result.complete === false ) console.log( result.missing, result.notDrawn );
 // ...start the loop of the game, remove the loading screen
 ```
 
-It works with `WebGLRenderer` (tested with three.js 0.188 and with r128 from a script tag) and with `WebGPURenderer` (0.188, with WebGPU and with WebGL 2). Complete pages to copy from: `examples/three-webgl.html`, `examples/three-r128.html`, `examples/three-webgpu.html`.
+It works with `WebGLRenderer` (tested with three.js 0.188 and with r128 from a script tag) and with `WebGPURenderer` (0.188, with WebGPU and with WebGL 2). Complete pages to copy from: [three-webgl.html](https://github.com/divyaman777/whylag/blob/main/examples/three-webgl.html), [three-r128.html](https://github.com/divyaman777/whylag/blob/main/examples/three-r128.html), [three-webgpu.html](https://github.com/divyaman777/whylag/blob/main/examples/three-webgpu.html).
 
 The tests play a small game with all kinds of lights, materials and effects: nothing is built in play any more, and all pictures are the same as without `warmUp()`, pixel by pixel. A bigger one, without → with `warmUp()`:
 

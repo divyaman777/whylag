@@ -1,4 +1,5 @@
-// WhyLag: paste this into the console of a running web game. It adds a small panel that says why the game stutters.
+// WhyLag 1.0.3 | MIT License | https://github.com/divyaman777/whylag
+// Paste this into the console of a running web game. It adds a small panel that says why the game stutters.
 // Nothing leaves your computer.
 ( () => {
 

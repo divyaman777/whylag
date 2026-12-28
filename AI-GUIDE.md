@@ -7,7 +7,7 @@ Copy this file into your project, or add its content to `CLAUDE.md`, `AGENTS.md`
 1. Run this while the game is being played, in a visible window, on a computer with a graphics chip:
 
    ```
-   npx --allow-git=root github:divyaman777/whylag <address> --skip 10 --seconds 30 --json > before.json
+   npx whylag <address> --skip 10 --seconds 30 --json > before.json
    ```
 
    `--skip` leaves out the loading screen. Add `--browser firefox` for a second measurement: some problems exist only there. Exit code 0 means that there is an answer, 1 that there is none or that it is incomplete, 2 that an option is wrong or no browser was found. The reason is on stderr.

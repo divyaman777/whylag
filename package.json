@@ -1,6 +1,6 @@
 {
   "name": "whylag",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Finds out why a WebGL or WebGPU game stutters: names the cause, says how much it costs, and what to do.",
   "license": "MIT",
   "author": "divyaman777",
@@ -39,6 +39,7 @@
   ],
   "scripts": {
     "dist": "node bin/build.mjs",
+    "version": "node bin/build.mjs && git add dist",
     "prepublishOnly": "npm test",
     "demo": "node test/serve.mjs 8960",
     "test": "node --test \"test/unit/**/*.test.mjs\" test/three-warmup/links.test.mjs test/three-warmup/types.test.mjs",

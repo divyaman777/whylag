@@ -52,8 +52,8 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	const feedback = new WeakSet(); // contexts that record vertices. They must get all of them, or the game goes on with wrong data.
 	const natives = [ root.WebGLRenderingContext, root.WebGL2RenderingContext ].map( ( type ) => type && { type, ...Object.fromEntries( [ 'enable', 'disable', 'scissor', 'isEnabled', 'getParameter' ].map( ( name ) => [ name, type.prototype[ name ] ] ) ) } );
 	let step = 'normal', stopped = false, over = false, hasDrawn = false, kept = 0, recorded = 0; // recorded: draw calls per frame that record vertices and had to stay
-	const effects = findEffects(), covered = findCovered( effects ), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
-	let hasWished = false, stuck = '', held = 0; // stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame
+	const effects = findEffects(), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
+	let hasWished = false, covered = [], stuck = '', held = 0; // covered: those of the effects that nobody sees. stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame
 
 	// Only one pixel may be drawn: the first one of the place that the game draws itself. A pixel outside of it would stay wrong after the test. What the
 	// game sets meanwhile is kept for later.
@@ -191,7 +191,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 
 	const old = []; // the game may still use them in this frame
 	const raf = nativeOf( 'requestAnimationFrame' ), tick = () => { hasDrawn = hasWished = false; if ( over === false ) raf.call( root, tick ); };
-	raf.call( root, tick );
+	raf.call( root, () => { tick(); try { covered = findCovered( effects ); } catch { /* the page has changed the functions for this */ } } ); // the game has just drawn, because it asked for this frame earlier
 
 	const undo = () => {
 

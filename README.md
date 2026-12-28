@@ -45,7 +45,7 @@ npx whylag localhost:5173 --runs 3 --json > after.json
 npx whylag compare before.json after.json
 ```
 
-A test page with a film over blurred panels, before and after the panels were hidden, as the tool had recommended:
+This is the answer for a test page with a film over 24 blurred panels, before and after we hid the panels as the tool had recommended (laptop with an Intel chip, Chrome 159):
 
 ```
                                before (3 runs)             after (3 runs)
@@ -247,7 +247,7 @@ Use it for finding problems, not in the version your players get.
 - **Games that keep WebGL functions in variables,** such as `const set = gl.uniform4f`, and draw thousands of objects. If the browser stops the page inside such a call, the report can say `script` instead of `gpu`. `testGpu()` found the GPU in our tests, and the command runs it by itself from 3,000 draw calls per picture. Phaser 3 and 4 keep some functions this way, but we saw the wrong answer only on a test page of our own.
 - **`testGpu()` is less exact** with render bundles, indirect draw calls, occlusion queries and transform feedback. If it cannot tell whether the geometry or the draw calls cost more, it says `geometry or commands`.
 
-- **"Probably covered by other elements"** means that the cover could have transparent places, as a canvas or an image can. Nobody but you can tell, so look before you hide what is below it.
+- **"Probably covered by other elements"** means that a picture lies on top, for example a film. WhyLag looks at it once and in some places only, and not at all if it comes from another site. So look yourself before you hide what is below it.
 
 **What it cannot see**
 

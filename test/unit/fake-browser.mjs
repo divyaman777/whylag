@@ -165,24 +165,28 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	// Browser functions
 
-	const page = Object.assign( new EventTarget(), { visibilityState: 'visible', documentElement: {}, querySelectorAll: () => b.elements,
+	const page = Object.assign( new EventTarget(), { visibilityState: 'visible', documentElement: {}, querySelectorAll: () => b.elements, createElement: () => ( { getContext: () => new CanvasRenderingContext2D() } ),
 
 		// What lies at a point, the uppermost first: later elements lie on earlier ones. Browsers leave out what ignores the mouse and what is under an open dialog.
 
 		elementsFromPoint: ( x, y ) => b.elements.filter( ( e ) => e.isVisible && e.isInert === false && e.look().pointerEvents !== 'none' && x >= e.box[ 0 ] && x < e.box[ 0 ] + e.box[ 2 ] && y >= e.box[ 1 ] && y < e.box[ 1 ] + e.box[ 3 ] ).reverse() } );
+	b.hasPicture = () => drew; // a WebGL canvas is empty again as soon as the browser has shown it
 	b.show = ( visible ) => { page.visibilityState = visible ? 'visible' : 'hidden'; page.dispatchEvent( new Event( 'visibilitychange' ) ); };
 
 	// An HTML element over the game. If it has an effect such as backdrop-filter, the browser draws it again for every new picture. That takes `ms`, and the
 	// fences of the game see it (`isSeen`) or not. `own`: how long it takes to draw the element itself, until it is hidden. `isBusy`: the element itself changes in every frame, also if the game does not draw.
-	// `isImportant`: its styles win over animations.
+	// `isImportant`: its styles win over animations. `alpha`: how opaque a picture of `size` is, from 0 to 255, also as a function of the place in it (0 to 1)
+	// that is asked when somebody copies it. Null: it comes from another site, so nobody may look at it.
 
-	const plain = { content: 'normal', backdropFilter: 'none', filter: 'none', mixBlendMode: 'normal', opacity: '1', pointerEvents: 'auto', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', backgroundClip: 'border-box', clipPath: 'none', maskImage: 'none', visibility: 'visible' };
+	const plain = { content: 'normal', backdropFilter: 'none', filter: 'none', mixBlendMode: 'normal', opacity: '1', pointerEvents: 'auto', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', backgroundClip: 'border-box', clipPath: 'none', maskImage: 'none', visibility: 'visible', objectFit: 'fill', objectPosition: '50% 50%' };
 
 	class Element {
 
-		constructor( { tag = 'div', id = '', names = '', style = {}, pseudo = {}, box = [ 0, 0, 1280, 720 ], isVisible = true, ms = 0, own = 0, isSeen = true, isBusy = false, isImportant = false, inside = null, parent = null, isInert = false } ) {
+		constructor( { tag = 'div', id = '', names = '', style = {}, pseudo = {}, box = [ 0, 0, 1280, 720 ], isVisible = true, ms = 0, own = 0, isSeen = true, isBusy = false, isImportant = false, inside = null, parent = null, isInert = false, alpha = 255, size = [ 300, 150 ] } ) {
 
-			Object.assign( this, { localName: tag, id, names, style, pseudo, box, isVisible, ms, own, isSeen, isBusy, isImportant, animations: [], shadowRoot: inside && { querySelectorAll: () => inside, host: this }, parentElement: parent, isInert, root: page } );
+			Object.assign( this, { localName: tag, id, names, style, pseudo, box, isVisible, ms, own, isSeen, isBusy, isImportant, animations: [], shadowRoot: inside && { querySelectorAll: () => inside, host: this }, parentElement: parent, isInert, root: page, alpha } );
+			const [ width, height ] = tag === 'img' ? [ 'naturalWidth', 'naturalHeight' ] : tag === 'video' ? [ 'videoWidth', 'videoHeight' ] : [ 'width', 'height' ];
+			if ( tag !== 'div' ) [ this[ width ], this[ height ] ] = size;
 			for ( const e of inside ?? [] ) e.root = this.shadowRoot;
 
 		}
@@ -378,8 +382,21 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	class CanvasRenderingContext2D {
 
-		drawImage( source ) { if ( source === b.context.canvas ) this.has3D = true; }
-		getImageData() { if ( this.has3D ) b.context.readPixels(); b.busy( b.cost.decode || 0, 'read' ); return {}; }
+		drawImage( source, left, top, width, height ) {
+
+			if ( source === b.context.canvas ) this.has3D = true;
+			if ( source instanceof Element ) this.copy = source.alpha === null ? null : Array.from( { length: width * height }, ( _, i ) => typeof source.alpha === 'number' ? source.alpha : source.alpha( ( i % width + 0.5 ) / width, ( Math.floor( i / width ) + 0.5 ) / height ) );
+
+		}
+
+		getImageData() {
+
+			if ( this.has3D ) b.context.readPixels();
+			b.busy( b.cost.decode || 0, 'read' );
+			if ( this.copy === null ) throw new Error( 'SecurityError' );
+			return { data: this.copy?.flatMap( ( alpha ) => [ 0, 0, 0, alpha ] ) };
+
+		}
 
 	}
 

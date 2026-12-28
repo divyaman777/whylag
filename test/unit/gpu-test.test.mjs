@@ -304,11 +304,12 @@ test( 'finds the HTML effects of the page by switching them off, also if no fenc
 
 test( 'says which effects nobody can see', async () => {
 
-	const panel = { ...glass, box: [ 100, 100, 300, 200 ] }, cover = { style: { backgroundColor: 'rgb(1, 2, 3)' } }, film = { tag: 'canvas' }, all = 'div.glass (backdrop-filter)';
+	const panel = { ...glass, box: [ 100, 100, 300, 200 ] }, cover = { style: { backgroundColor: 'rgb(1, 2, 3)' } }, film = { tag: 'canvas', alpha: () => browser.hasPicture() ? 255 : 0 }, confetti = { tag: 'canvas', alpha: 0 }, all = 'div.glass (backdrop-filter)';
 
 	for ( const [ elements, words ] of [
 		[ [ { ...panel, ms: 40 }, cover ], ` They are covered by other elements, so nobody sees them. Hide them with visibility: hidden while they are covered: ${ all }.` ],
 		[ [ { ...panel, ms: 40 }, film ], ` They are probably covered by other elements, so nobody sees them. Hide them with visibility: hidden while they are covered: ${ all }.` ],
+		[ [ { ...panel, ms: 40 }, confetti ], ` Remove them, or make them much smaller: ${ all }.` ],
 		[ [ { ...panel, ms: 20 }, film, { ...glass, names: 'hud', ms: 20 } ], ` Remove them, or make them much smaller: div.hud (backdrop-filter), ${ all }. Some are probably covered by other elements, so nobody sees them. Hide these with visibility: hidden while they are covered: ${ all }.` ]
 	] ) {
 

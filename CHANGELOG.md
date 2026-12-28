@@ -2,13 +2,20 @@
 
 Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.3] - 2026-12-28
+## [1.1.0] - 2026-12-28
 
-The first version on npm. The code does the same as in 1.0.2.
+The first version on npm. 1.0.3 was prepared, but never published. Most of this answers a report about a test of a real web page with 1.0.2.
+
+### Added
+
+- **`whylag compare before.json after.json`** shows whether a change helped: the middle value and the range of each side, and the main cause before and after. It says "better" or "worse" only if the ranges do not touch and there are enough runs. Otherwise it says "no clear difference" or "too few runs to tell". It warns if the browser, the graphics chip, the picture size or the length is not the same.
+- **`--runs 3`** repeats the whole recording, each time with an empty profile, and prints the middle values and the ranges.
+- **`testGpu()` says if nobody can see an HTML effect,** because a film or another element lies on top, and recommends `visibility: hidden`. It says "probably" if the cover is a picture. Then it looks at a small copy of this picture first: if one can see through it, the effect does not count as covered. During the test, covered elements are hidden completely, because their blur is only a part of what they cost.
 
 ### Changed
 
 - `npx whylag` and `npm install whylag` replace the long commands that fetched it from GitHub. Git is not needed any more.
+- With `--json`, every entry has `run`, the number of the recording.
 - `dist/whylag.js` names its version and its license in the first line.
 - `SECURITY.md` says plainly that you cannot count on the browser's warning about dangerous pages.
 

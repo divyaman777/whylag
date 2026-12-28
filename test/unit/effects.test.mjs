@@ -72,7 +72,32 @@ test( 'finds the effects that are under something else', () => {
 
 	assert.equal( covered( [] ), null );
 	assert.equal( covered( [ { style: colour } ] ), true );
-	for ( const tag of [ 'canvas', 'video', 'img', 'iframe' ] ) assert.equal( covered( [ { tag } ] ), false, `${ tag }: a picture can have transparent places` );
+	for ( const tag of [ 'canvas', 'video', 'img', 'iframe' ] ) assert.equal( covered( [ { tag } ] ), false, `${ tag }: nobody knows it for every place` );
+
+	// If a picture lets light through at the places in question, the panel can be seen
+
+	for ( const tag of [ 'canvas', 'video', 'img' ] ) {
+
+		assert.equal( covered( [ { tag, alpha: 0 } ] ), null, `${ tag }, transparent` );
+		assert.equal( covered( [ { tag, alpha: 200 } ] ), null, `${ tag }, a little transparent` );
+		assert.equal( covered( [ { tag, alpha: ( x, y ) => y < 0.5 ? 255 : 0 } ] ), false, `${ tag }, the panel is under the upper half` );
+		assert.equal( covered( [ { tag, alpha: ( x, y ) => y < 0.5 ? 0 : 255 } ] ), null, `${ tag }, the lower half does not matter` );
+		assert.equal( covered( [ { tag, alpha: null } ] ), false, `${ tag }, from another site` );
+		assert.equal( covered( [ { tag, size: [ 0, 0 ] } ] ), null, `${ tag }, not there yet` );
+		assert.equal( covered( [ { tag, alpha: 0, style: colour } ] ), true, `${ tag }, with a colour behind it` );
+
+	}
+
+	// A video keeps its shape, and one can see past it
+
+	const video = ( objectFit, objectPosition = '50% 50%' ) => ( { tag: 'video', size: [ 100, 100 ], style: { objectFit, objectPosition } } ); // 720 of the 1280 pixels, in the middle
+
+	assert.equal( covered( [ video( 'contain' ) ] ), null );
+	assert.equal( covered( [ video( 'contain' ) ], { box: [ 300, 100, 300, 200 ] } ), false );
+	assert.equal( covered( [ video( 'contain', '0% 0%' ) ] ), false );
+	assert.equal( covered( [ video( 'scale-down' ) ], { box: [ 300, 100, 300, 200 ] } ), null );
+	assert.equal( covered( [ video( 'none' ) ], { box: [ 600, 320, 80, 80 ] } ), false );
+	assert.equal( covered( [ video( 'cover' ) ] ), false );
 	assert.equal( covered( [ { style: { backgroundImage: 'url("a.png")' } } ] ), false );
 	assert.equal( covered( [ { style: { backgroundColor: 'oklch(0.6 0.2 30)' } } ] ), true );
 

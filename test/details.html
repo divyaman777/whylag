@@ -197,14 +197,24 @@ if ( typeof OffscreenCanvas === 'function' ) {
 
 const stage = document.body.appendChild( document.createElement( 'div' ) ), glass = '<div id="panel" style="position:fixed; left:20px; top:20px; width:60px; height:40px; border-radius:20px; -webkit-backdrop-filter:blur(2px); backdrop-filter:blur(2px)"><b>Play</b></div>';
 const cover = ( style, tag = 'div' ) => `<${ tag } style="position:fixed; left:0; top:0; width:200px; height:200px; background:#123; ${ style }"></${ tag }>`;
-const isCovered = ( html, prepare ) => { stage.innerHTML = html; prepare?.(); const found = findCovered( findEffects() ); stage.replaceChildren(); return found.length === 0 ? null : found[ 0 ].isCertain; };
+const isCovered = async ( html, prepare ) => { stage.innerHTML = html; await prepare?.( stage.lastElementChild ); const found = findCovered( findEffects() ); stage.replaceChildren(); return found.length === 0 ? null : found[ 0 ].isCertain; };
+
+// Pictures: the browser has to tell how opaque they are. That takes a copy of the picture, and a WebGL canvas only has one until the browser shows it.
+
+const film = cover( 'background:none', 'canvas' ), photo = cover( 'background:none', 'img' ).replace( '></img>', '>' );
+const paint = ( left, width ) => ( element ) => element.getContext( '2d' ).fillRect( left, 0, width, 150 );
+const clear = ( alpha ) => ( element ) => { const gl = element.getContext( 'webgl2' ) ?? element.getContext( 'webgl' ); gl.clearColor( 0, 0, 0, alpha ); gl.clear( gl.COLOR_BUFFER_BIT ); };
+const load = ( colour ) => ( element ) => { element.src = `data:image/svg+xml,${ encodeURIComponent( `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="${ colour }"/></svg>` ) }`; return element.decode(); };
 
 for ( const [ what, expected, ...how ] of [
-	[ 'nothing', null, glass ], [ 'a plain element', true, glass + cover( '' ) ], [ 'one that ignores the mouse', true, glass + cover( 'pointer-events:none' ) ], [ 'a canvas', false, glass + cover( 'background:none', 'canvas' ) ],
+	[ 'nothing', null, glass ], [ 'a plain element', true, glass + cover( '' ) ], [ 'one that ignores the mouse', true, glass + cover( 'pointer-events:none' ) ],
+	[ 'an empty canvas', null, glass + film ], [ 'a canvas with a picture', false, glass + film, paint( 0, 300 ) ], [ 'a canvas with a picture elsewhere', null, glass + film, paint( 150, 150 ) ],
+	[ 'a WebGL canvas', false, glass + film, clear( 1 ) ], [ 'a WebGL canvas that lets light through', null, glass + film, clear( 0.5 ) ],
+	[ 'an image', false, glass + photo, load( '#123' ) ], [ 'a transparent image', null, glass + photo, load( 'none' ) ],
 	[ 'a transparent one', null, glass + cover( 'opacity:0.5' ) ], [ 'a colour that lets light through', null, glass + cover( 'background:rgb(1 2 3 / 0.9)' ) ], [ 'one that ends too early', null, glass + cover( 'width:70px' ) ], [ 'one behind it', null, cover( '' ) + glass ], [ 'one around it', null, cover( '' ).replace( '></', `>${ glass }</` ) ],
 	[ 'a plain element, in a shadow root', true, '<div id="host"></div>' + cover( '' ), () => { document.getElementById( 'host' ).attachShadow( { mode: 'open' } ).innerHTML = glass; } ],
 	...( typeof HTMLDialogElement === 'function' ? [ [ 'an open dialog', null, glass + '<dialog style="inset:0; width:100%; height:100%; background:#123"></dialog>', () => document.querySelector( 'dialog' ).showModal() ] ] : [] )
-] ) { const answer = isCovered( ...how ); check( `an effect under ${ what }: ${ expected === null ? 'not known to be covered' : expected ? 'covered' : 'probably covered' }`, answer === expected, answer ); }
+] ) { const answer = await isCovered( ...how ); check( `an effect under ${ what }: ${ expected === null ? 'not known to be covered' : expected ? 'covered' : 'probably covered' }`, answer === expected, answer ); }
 
 // The one with the keyboard stays, or the keys would go elsewhere
 

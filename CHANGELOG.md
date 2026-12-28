@@ -32,6 +32,12 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 - **Firefox did not always open the game on a very busy computer with Windows,** and the command stopped with `Expected "context" to be a string`. Its first tab was not connected to its window then, and it stayed like that. Or Firefox stopped answering during the start. This happened in 6 of 68 starts, always three at a time. Now the command notices it and starts Firefox again.
 - With the command in Chrome, a game in a frame of another site that was scrolled out of sight was said to freeze. On Windows, the report named four seconds of JavaScript (`outside`) that nobody had run.
 
+### Tested
+
+- **Laptop** (Intel chip, Linux, Chrome 159, Firefox 162): all test pages with known problems. Chrome: 74 of 77 cases right. One was wrong (`script` beside 64 MiB of new data, see the README), and of two the library says that it cannot tell. Firefox: 67 of 67, without WebGPU. `testGpu()`: 23 of 23 in both. One page was measured twice, because other work on the laptop had disturbed it the first time.
+- **GitHub's computers** with Windows and Linux, without a graphics chip: the command in Chrome, Edge (only Windows) and Firefox, and everything that does not depend on speed.
+- **Mac mini with M4:** the command in Chrome and Firefox without a window, and everything that does not depend on speed in Safari's engine. The times were not measured there again.
+
 ## [1.0.2] - 2026-12-28
 
 ### Fixed

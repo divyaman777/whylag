@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { refuseUpdate } from '../../src/cli/firefox.js';
+import { refuseUpdate, untilItWorks } from '../../src/cli/firefox.js';
+import { Problem } from '../../src/cli/options.js';
 import { HINTS } from '../../src/explain.js';
 
 const here = import.meta.dirname, windows = process.platform === 'win32', skip = windows && 'on Windows a script cannot stand in for a program';
@@ -301,5 +302,37 @@ test( 'an old Firefox is not started while an update waits', { skip }, () => {
 		refuseUpdate( path.join( root, 'nothing' ), {} );
 
 	} finally { fs.rmSync( root, { recursive: true } ); }
+
+} );
+
+test( 'Firefox starts again if its first tab does not work', async () => {
+
+	const fine = () => true, broken = () => false, closed = () => { throw new Problem( 'The browser was closed.' ); };
+	const silent = () => { throw Object.assign( new Problem( 'The browser did not answer within 30 seconds.' ), { late: true } ); }, stuck = () => silent(); // already while it starts
+
+	for ( const [ tabs, log, problem ] of [
+		[ [ fine ], 'start' ],
+		[ [ broken, fine ], 'start close start' ],
+		[ [ silent, fine ], 'start close start' ],
+		[ [ stuck, fine ], 'start start' ],
+		[ [ stuck, broken, fine ], 'start start close start' ],
+		[ [ broken, broken, broken, fine ], 'start close start close start close', /^Problem: Firefox was started 3 times, but its window never got a page\. This computer may be too busy/ ],
+		[ [ stuck, stuck, stuck, fine ], 'start start start', /^Problem: Firefox was started 3 times/ ],
+		[ [ closed, fine ], 'start close', /The browser was closed/ ] // by a person, so it stays closed
+	] ) {
+
+		const steps = [], start = async () => {
+
+			const tab = tabs.shift();
+			steps.push( 'start' );
+			if ( tab === stuck ) tab();
+			return { hasTab: async () => tab(), close: async () => { steps.push( 'close' ); } };
+
+		};
+
+		if ( problem === undefined ) assert.equal( typeof ( await untilItWorks( start ) ).close, 'function' ); else await assert.rejects( untilItWorks( start ), ( error ) => problem.test( `${ error.constructor.name }: ${ error.message }` ) );
+		assert.equal( steps.join( ' ' ), log );
+
+	}
 
 } );

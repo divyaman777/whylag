@@ -106,8 +106,35 @@ const valueOf = ( { type, value } ) => type === 'array' ? value.map( valueOf ) :
 /** For "http://a.game.com/x" it is "game.com". Empty pages and the like have none. */
 const siteOf = ( url ) => { try { return new URL( new URL( url ).origin ).hostname.split( '.' ).slice( - 2 ).join( '.' ); } catch { return ''; } };
 
+/**
+ * Starts Firefox again if its first tab does not work. On a very busy computer with Windows, that tab was sometimes not connected to its window: it had the
+ * id null, and no page could be opened in it. It was still like that after 20 seconds. Or Firefox stopped answering during the start. Measured with Firefox
+ * 162, always three at a time: 6 of 68 starts. The next start worked in all four cases in which there was one.
+ */
+export async function untilItWorks( start, times = 3 ) {
+
+	for ( let i = 0; i < times; i ++ ) {
+
+		let browser, works = false;
+
+		try {
+
+			browser = await start();
+			works = await browser.hasTab();
+			if ( works ) return browser;
+
+		} catch ( problem ) { if ( problem.late !== true ) throw problem; } finally { if ( works === false ) await browser?.close(); }
+
+	}
+
+	throw new Problem( `Firefox was started ${ times } times, but its window never got a page. This computer may be too busy. Try it again later, or another browser with --browser.` );
+
+}
+
 /** @return {Object} The same as openChrome(). */
-export async function openFirefox( browser, { headless, flags, list, each } ) {
+export const openFirefox = ( browser, options ) => untilItWorks( () => startFirefox( browser, options ) );
+
+async function startFirefox( browser, { headless, flags, list, each } ) {
 
 	refuseUpdate( browser.program );
 
@@ -150,7 +177,7 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 	const { ask: send, hear, end } = talk( ( text ) => socket.send( text ), ( { method, params } ) => events[ method ]?.( params ) );
 	ended.then( end );
 
-	const pages = async () => ( await send( 'browsingContext.getTree', {}, { limit: 3 } ) ).contexts;
+	const pages = async ( limit = 3 ) => ( await send( 'browsingContext.getTree', {}, { limit } ) ).contexts;
 	const answerDialog = ( context ) => send( 'browsingContext.handleUserPrompt', { context, accept: true } ).catch( () => {} );
 
 	const evaluate = async ( context, expression, limit ) => {
@@ -224,10 +251,25 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 
 	};
 
+	let tab = null; // the first one. It keeps its id, whatever page it shows
+
+	/** See untilItWorks(). In all starts that went well, the tab had its id at the first look. */
+	const hasTab = async () => {
+
+		for ( const end = Date.now() + 2000; tab === null && Date.now() < end; ) {
+
+			tab = ( await pages( 15 ) ).find( ( x ) => x.context !== null )?.context ?? null;
+			if ( tab === null ) await new Promise( ( resolve ) => setTimeout( resolve, 100 ) );
+
+		}
+
+		return tab !== null;
+
+	};
+
 	const go = async ( address ) => {
 
-		const [ { context } ] = await pages();
-		const open = ( url, wait ) => send( 'browsingContext.navigate', { context, url, wait }, { limit: 60 } );
+		const open = ( url, wait ) => send( 'browsingContext.navigate', { context: tab, url, wait }, { limit: 60 } );
 		await open( 'about:blank', 'complete' ); // if the server sends a file to save, the page before stays, and WRONG_PAGE has to notice it
 		try { await open( address, 'none' ); } catch ( problem ) { throw didNotOpen( address, problem.message ); }
 
@@ -269,7 +311,7 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 		await send( 'script.addPreloadScript', { functionDeclaration: `() => {\n${ RECORDER }\n}` } );
 		canProfile = await send( 'moz:profiler.start', { entries: 2 ** 23, interval: each, features: [ 'js' ], threads: [ 'GeckoMain' ] } ).then( () => true, () => false ); // since version 154
 		await maximize( send );
-		return { version: `Firefox/${ capabilities.browserVersion }`, go, ask, views, profiles, over, close };
+		return { version: `Firefox/${ capabilities.browserVersion }`, go, ask, views, profiles, over, close, hasTab };
 
 	} catch ( error ) { clean(); throw error; }
 

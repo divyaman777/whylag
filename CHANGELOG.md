@@ -12,6 +12,8 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 - **The answer says so if nobody clicked or pressed a key,** because the recording can then show only a waiting screen. It names the buttons that can be seen.
 - **`whylag compare before.json after.json`** shows whether a change helped: the middle value and the range of each side, and the main cause before and after. It says "better" or "worse" only if the ranges do not touch and there are enough runs. Otherwise it says "no clear difference" or "too few runs to tell". It warns if the browser, the graphics chip, the picture size or the length is not the same.
 - **`--runs 3`** repeats the whole recording, each time with an empty profile, and prints the middle values and the ranges.
+- **How the speed changes over time.** The text names the slowest stretch (`Slowest: second 7 to 10, 21 frames per second.`) and says if the picture changed its size. The report has `timeline`, an entry for every second, and `slowest`.
+- **Why seconds are missing.** `missing` gives the reason, for example a hidden window. The command also says if the page was loaded again, or that the reason is not known.
 - **`testGpu()` says if nobody can see an HTML effect,** because a film or another element lies on top, and recommends `visibility: hidden`. It says "probably" if the cover is a picture. Then it looks at a small copy of this picture first: if one can see through it, the effect does not count as covered. During the test, covered elements are hidden completely, because their blur is only a part of what they cost.
 
 ### Changed
@@ -21,6 +23,11 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 - `--help` lists `--browser-flag`.
 - `dist/whylag.js` names its version and its license in the first line.
 - `SECURITY.md` says plainly that you cannot count on the browser's warning about dangerous pages.
+
+### Fixed
+
+- `canvas` was null in WebGPU. With several canvases, the largest one counts now.
+- With the command in Chrome, a game in a frame of another site that was scrolled out of sight was said to freeze.
 
 ## [1.0.2] - 2026-12-28
 

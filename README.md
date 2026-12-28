@@ -33,11 +33,11 @@ npx whylag https://example.com/game --skip 10 --seconds 30
 | `--runs 3` | Does all of this three times, each time with an empty profile, and gives the middle values |
 | `--browser firefox` | `chrome`, `edge`, `chromium`, `firefox`, or the path of one |
 | `--browser-flag=--mute-audio` | A switch for the browser itself. Can be repeated |
-| `--json` | Prints all numbers, for scripts and AI coding tools |
+| `--json` | Prints all numbers, for scripts and AI coding tools. Also `timeline`: frames, longest frame and picture size of every second |
 
 It needs Node.js 22 or later.
 
-The answer names the cause and the functions that took the most time. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
+The answer names the cause and the functions that took the most time. If the game was slower for a while, it also names this stretch, for example `Slowest: second 7 to 10, 21 frames per second.` Seconds count from the opening of the page, or from the end of `--skip`. If a part of the recording is missing, it says why. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
 
 **Did a change help?** Record the game before and after it, three times each, and compare:
 

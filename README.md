@@ -188,18 +188,19 @@ From this it calculates for each frame how much shorter it would have been witho
 | Tested | Cases | Right |
 |---|---|---|
 | Test pages with known problems, laptop | 154 | 150 |
-| Test pages with known problems, Mac: Firefox with WebGL, Safari's engine with WebGPU | 118 | 117 |
+| Test pages with known problems, Mac: Chrome, Firefox, Safari's engine | 226 | 224 |
 | Scenes in real engines, laptop | 138 | 135 |
 | `testGpu()`, laptop | 33 | 33 |
+| `testGpu()`, Mac | 33 | 33 |
 
-<sub>Laptop: Intel Core i5-13420H with Intel UHD graphics, Linux, Chrome 159, Firefox 161. Mac: Mac mini with M4, macOS 27.2.1, Chrome 159, Firefox 162, Safari 27.2. Engines: Unity 6000.6 and 2022.3, Godot 4.7, three.js 0.188 and r128, Babylon.js 9.40, PlayCanvas 2.25. December 2026. The pictures were recorded with the last versions before 1.0.0, on the Mac with an older one than on the laptop, and judged by the rules of 1.0.2. How the later changes were tested is in the changelog.</sub>
+<sub>Laptop: Intel Core i5-13420H with Intel UHD graphics, Linux, Chrome 159, Firefox 161. Mac: Mac mini with M4, macOS 27.2.1, Chrome 159, Firefox 162, Safari 27.2. Engines: Unity 6000.6 and 2022.3, Godot 4.7, three.js 0.188 and r128, Babylon.js 9.40, PlayCanvas 2.25. December 2026. On the Mac, 1.0.2 itself was tested. On the laptop, the pictures were recorded with the last versions before 1.0.0 and judged by the rules of 1.0.2. How the later changes were tested is in the changelog.</sub>
 
-**Safari itself was not tested.** Its engine was: the WebKit of Safari 27.2 in a small program of our own. The screen of the Mac was locked meanwhile, and the browsers still drew 60 pictures per second.
+**Safari itself was not tested.** Its engine was: the WebKit of Safari 27.2 in a small program of our own. The browsers on the Mac were hidden, and still drew 60 pictures per second.
 
 **Where it was wrong:**
 
 - **Test pages, laptop:** the main cause was right in all 154 cases. In 4 of them a percentage did not fit, for example `script` 41% instead of 12% beside 64 MiB of new data.
-- **Test pages, Mac:** an upload that costs only 0.7 ms, in Safari's engine.
+- **Test pages, Mac:** the wrong cause in 2 of 226 cases, both in Firefox. 128 MiB of new data at once, in a game whose GPU needs 20 ms per picture, was called `gpu` instead of `upload`. Such a frame has two problems, see the limits below.
 - **Engines,** all in Firefox: three.js with a texture of 4096 x 4096 pixels that is copied from a canvas in every frame (2 scenes, it said `gpu` instead of `upload`), and a Unity scene with 60,000 draw calls and heavy pixels (it said `outside` in one of two runs, and `testGpu()` found the pixels in both).
 - **Harder on purpose, not in the table:** 49 engine scenes in which the page and the GPU are busy at the same time. Right in 46. In the other three, the page needed 82 to 93% as long as the GPU.
 
@@ -217,7 +218,7 @@ Use it for finding problems, not in the version your players get.
 
 - **The page and the GPU are nearly equally slow,** within about 10%. It can name either of them, and fixing it helps only until the other one is the limit.
 - **A slow GPU can hide behind a busy page.** If the report says `script` or `outside` and names many draw calls, run `testGpu()` as well.
-- **Two problems in the same frame,** such as a new shader and a heavy picture, or new shaders and large uploads in every frame. Then the percentages are less exact, and the wrong one of the two can come first.
+- **Two problems in the same frame,** such as a new shader and a heavy picture, very large uploads and a slow GPU, or new shaders and large uploads in every frame. Then the percentages are less exact, and the wrong one of the two can come first.
 - **Reading back in the same frame.** If the page draws and then waits in `readPixels()`, the JavaScript in between can be named although the GPU was busy at the same time. The gain without the reading can be too high as well.
 - **Shaders that are built late.** Some graphics drivers build a shader only when something is drawn with it. That looks like a slow GPU. The report gives a hint.
 - **Textures from a canvas or an image in Firefox** cost time that no page can see. The report says `gpu` and gives a hint, and `testGpu()` finds out.
@@ -247,7 +248,7 @@ Use it for finding problems, not in the version your players get.
 - **Without a screen** (`--headless`), Chrome on Linux draws with the processor, so everything is much slower than for a player. Firefox on Linux has no WebGL then: use `xvfb-run`, or Chrome.
 - **Browsers keep built shaders.** To see what a new player sees, use an empty browser profile. The command does that by itself, but the graphics driver may still remember some.
 - **Measure in a visible window on a real computer.** Hidden browsers and virtual machines behave differently.
-- **Windows:** tested in Chrome, Edge and Firefox, but only on computers without a graphics chip. Whether the times are right there was not measured. **macOS:** the command was not tested there. Phones were not tested.
+- **Windows:** tested in Chrome, Edge and Firefox, but only on computers without a graphics chip. Whether the times are right there was not measured. **macOS:** the command was tested in Chrome and Firefox, always without a window. Phones were not tested.
 
 ## Development
 

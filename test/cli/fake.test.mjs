@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { refuseUpdate } from '../../src/cli/firefox.js';
 import { HINTS } from '../../src/explain.js';
 
@@ -36,6 +36,48 @@ test( 'a browser that does everything right', { skip }, () => {
 		assert.equal( JSON.parse( run( mode, { args: [ '--seconds', '1', '--json' ] } ).stdout )[ 0 ].browser, 'Fäke/1 – ☃' );
 
 	}
+
+} );
+
+test( 'several runs, each in a new browser', { skip }, () => {
+
+	const args = [ '--seconds', '1', '--runs', '2' ], text = run( '', { args } ), json = run( '', { args: [ ...args, '--json' ] } );
+	assert.deepEqual( [ text.status, json.status ], [ 0, 0 ], text.stderr );
+	assert.match( text.stderr, /^Run 1 of 2\.\nRecording for 1 second[^]*\nRun 2 of 2\.\nRecording for 1 second/ );
+	assert.match( text.stdout, /^2 runs: the middle value, and the lowest and the highest\.\nFrames per second +0\.0\n[^]*\nMain cause: nothing was too slow \(2 of 2 runs\)\n\nRun 1, the one in the middle:\n[^]*\nGraphics: "the chip ☃"\n/ );
+	assert.deepEqual( JSON.parse( json.stdout ).map( ( x ) => [ x.run, x.address ] ), [ [ 1, 'http://game/' ], [ 2, 'http://game/' ] ] );
+	assert.deepEqual( JSON.parse( run( '', { args: [ '--seconds', '1', '--json' ] } ).stdout ).map( ( x ) => x.run ), [ 1 ] );
+	assert.doesNotMatch( run( '', { args: [ '--seconds', '1' ] } ).stderr, /Run/ );
+
+} );
+
+test( 'one of several runs does not work', { skip }, () => {
+
+	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) );
+
+	try {
+
+		const x = run( 'once', { args: [ '--seconds', '1', '--runs', '3', '--json' ], env: { FAKE_OUT: path.join( folder, 'started' ) } } );
+		assert.deepEqual( JSON.parse( x.stdout ).map( ( x ) => x.run ), [ 1 ], 'the answer of the first one is not lost' );
+		assert.match( x.last, /closed/ );
+		assert.doesNotMatch( x.stderr, /Run 3/ );
+		assert.equal( x.status, 1 );
+
+	} finally { fs.rmSync( folder, { recursive: true } ); }
+
+} );
+
+test( 'Ctrl+C in the second of three runs', { skip }, async () => {
+
+	const child = spawn( process.execPath, [ path.join( here, '../../bin/whylag.mjs' ), 'localhost:1234', '--headless', '--browser', chrome, '--seconds', '2', '--runs', '3', '--json' ], { env: { ...process.env, FAKE: '' }, stdio: [ 'ignore', 'pipe', 'pipe' ] } );
+	let out = '', err = '', isAsked = false;
+	child.stdout.setEncoding( 'utf8' ).on( 'data', ( text ) => { out += text; } );
+	child.stderr.setEncoding( 'utf8' ).on( 'data', ( text ) => { err += text; if ( isAsked === false && /Run 2[^]*Recording/.test( err ) ) { isAsked = true; setTimeout( () => child.kill( 'SIGINT' ), 300 ); } } );
+	const code = await new Promise( ( resolve ) => child.on( 'close', resolve ) );
+	assert.deepEqual( JSON.parse( out ).map( ( x ) => x.run ), [ 1 ] );
+	assert.match( err, /Run 2 of 3\.[^]*The run that was not complete is left out/ );
+	assert.doesNotMatch( err, /Run 3/ );
+	assert.equal( code, 0 );
 
 } );
 

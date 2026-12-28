@@ -7,6 +7,7 @@ import { addresses, answer, didNotOpen, isQuestion } from './address.js';
 import { framesOf, gpuTestOf, inPlainWords, NO_USE, pageOf, quoted, whyNot, wrongOf } from './answers.js';
 import { findBrowser } from './browsers.js';
 import { openChrome } from './chrome.js';
+import { compare, describeChange, describeRuns, expand, readRuns, setsOf, summaryOf } from './compare.js';
 import { openFirefox } from './firefox.js';
 import { NO_SCREEN } from './launch.js';
 import { HELP, parse, Problem } from './options.js';
@@ -38,10 +39,20 @@ export async function main( args ) {
 		const options = parse( args );
 		if ( options.help || options.version ) { await write( process.stdout, options.help ? HELP : VERSION ); return 0; }
 
-		const result = await play( options );
-		const error = await write( process.stdout, print( result, options ) );
-		if ( error && error.code !== 'EPIPE' ) throw new Problem( `The answer could not be written: ${ error.message }.` );
-		if ( result.pages.some( ( x ) => x.report.error ) ) throw new Problem( `The recording ended early because of a mistake in this tool. The numbers up to then are right. ${ REPORT }` );
+		const answer = async ( text ) => { const error = await write( process.stdout, text ); if ( error && error.code !== 'EPIPE' ) throw new Problem( `The answer could not be written: ${ error.message }.` ); };
+
+		if ( options.files ) {
+
+			const [ before, after ] = setsOf( expand( options.files ) ).map( ( set ) => set.flatMap( readRuns ) ), change = compare( before, after );
+			await answer( options.json ? JSON.stringify( change, null, 2 ) : plain( describeChange( change ) ) );
+			return 0;
+
+		}
+
+		const { results, problem } = await playAll( options );
+		await answer( print( results, options ) );
+		if ( problem !== null ) throw problem;
+		if ( results.some( ( { pages } ) => pages.some( ( x ) => x.report.error ) ) ) throw new Problem( `The recording ended early because of a mistake in this tool. The numbers up to then are right. ${ REPORT }` );
 		return 0;
 
 	} catch ( error ) {
@@ -72,7 +83,29 @@ function waitForStop() {
 
 const hasNoScreen = () => [ 'win32', 'darwin' ].includes( process.platform ) === false && ! process.env.DISPLAY && ! process.env.WAYLAND_DISPLAY;
 
-async function play( { address, seconds, skip, browser: wanted, flags, headless, sandbox } ) {
+/** Plays as often as `--runs` says. If one does not work, or somebody ends it, the answers of the others are not lost. */
+async function playAll( options ) {
+
+	const results = [], { runs } = options;
+	let stop = null, isStopped = false, problem = null;
+	const stopOnce = () => stop ??= waitForStop().then( ( why ) => { isStopped = true; return why; } );
+
+	for ( let run = 1; run <= runs && problem === null && isStopped === false; run ++ ) {
+
+		if ( runs > 1 ) say( `Run ${ run } of ${ runs }.` );
+		try { results.push( { run, ...await play( options, stopOnce ) } ); } catch ( error ) { problem = error; }
+
+	}
+
+	// A run that somebody has ended early cannot be compared with the others
+
+	if ( isStopped && results.length > ( problem === null ? 1 : 0 ) ) { if ( problem === null ) results.pop(); problem = null; say( `Stopped. The run that was not complete is left out.` ); }
+	if ( results.length === 0 ) throw problem;
+	return { results, problem };
+
+}
+
+async function play( { address, seconds, skip, browser: wanted, flags, headless, sandbox }, waitForStop ) {
 
 	const list = addresses( address ), found = findBrowser( wanted );
 	if ( hasNoScreen() && headless === false ) throw new Problem( NO_SCREEN, 2 );
@@ -254,18 +287,33 @@ async function whyNothing( browser, pages, isFirefox ) {
 
 }
 
-function print( { pages, notes, browser }, { json, headless } ) {
+function print( results, options ) {
+
+	if ( options.json ) return JSON.stringify( results.flatMap( ( { run, ...result } ) => inNumbers( result, options ).map( ( { address, ...x } ) => ( { address, run, ...x } ) ) ), null, 2 ).replace( /[\x7f-\x9f]/g, ( x ) => '\\u00' + x.charCodeAt( 0 ).toString( 16 ) ); // \x9b and its neighbours are commands for some terminals. JSON leaves them as they are
+	if ( results.length === 1 ) return inText( results[ 0 ], options );
+
+	const fps = ( { pages } ) => pages[ 0 ].report.fps, usual = [ ...results ].sort( ( a, b ) => fps( a ) - fps( b ) )[ Math.floor( ( results.length - 1 ) / 2 ) ];
+	const all = results.map( ( result ) => inNumbers( result, options )[ 0 ] );
+	return plain( [ describeRuns( summaryOf( all ) ), `Run ${ usual.run }, the one in the middle:\n${ inText( usual, options ) }` ].join( '\n\n' ) );
+
+}
+
+const notesOf = ( { pages, notes }, { headless } ) => {
 
 	// The recorder knows the names of these "chips". Its text then says more than without a name.
 
 	const isDrawnByProcessor = pages.some( ( { report } ) => inPlainWords( report ) !== inPlainWords( report, { headless: true } ) );
-	notes = [ ...notes, headless ? `Recorded without a window${ isDrawnByProcessor ? ', and the processor did the work of the graphics chip' : '' }, so these numbers do not stand for real players.` : '' ].filter( Boolean );
+	return [ ...notes, headless ? `Recorded without a window${ isDrawnByProcessor ? ', and the processor did the work of the graphics chip' : '' }, so these numbers do not stand for real players.` : '' ].filter( Boolean );
 
-	// \x9b and its neighbours are commands for some terminals. JSON leaves them as they are.
+};
 
-	if ( json ) return JSON.stringify( pages.map( ( { address, report, functions } ) => ( { address, browser, headless, notes, ...report, functions: functions?.slice( 0, 20 ) ?? null } ) ), null, 2 ).replace( /[\x7f-\x9f]/g, ( x ) => '\\u00' + x.charCodeAt( 0 ).toString( 16 ) );
+const inNumbers = ( result, { headless } ) => { const notes = notesOf( result, { headless } ); return result.pages.map( ( { address, report, functions } ) => ( { address, browser: result.browser, headless, notes, ...report, functions: functions?.slice( 0, 20 ) ?? null } ) ); };
 
-	return plain( [ ...notes, ...pages.map( ( { address, report, functions } ) => [ pages.length > 1 ? address : '',
+function inText( result, { headless } ) {
+
+	const { pages } = result;
+
+	return plain( [ ...notesOf( result, { headless } ), ...pages.map( ( { address, report, functions } ) => [ pages.length > 1 ? address : '',
 		report.gpu ? `Graphics: ${ quoted( report.gpu, 200 ) }${ report.canvas ? `, picture ${ report.canvas.join( ' x ' ) }` : '' }` : '', inPlainWords( report, { headless } ), inWords( functions ?? null, `the ${ isAboutSlow( report ) ? 'slow' : 'usual' } frames` ) ].filter( Boolean ).join( '\n' ) ) ].join( '\n\n' ) );
 
 }

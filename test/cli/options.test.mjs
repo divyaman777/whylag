@@ -114,10 +114,14 @@ test( 'why a page did not open, in the words of both browsers', () => {
 
 test( 'options', () => {
 
-	const usual = { address: 'localhost:5173', seconds: 30, skip: 0, browser: undefined, flags: [], json: false, headless: false, sandbox: true, help: false, version: false };
+	const usual = { address: 'localhost:5173', seconds: 30, skip: 0, runs: 1, browser: undefined, flags: [], json: false, headless: false, sandbox: true, help: false, version: false };
 	assert.deepEqual( parse( [ 'localhost:5173' ] ), usual );
 	assert.deepEqual( parse( [ '--seconds', '12.5', '--skip=3', 'localhost:5173', '--json', '--headless', '--no-sandbox', '--browser', 'C:\\Program Files\\x.exe', '--browser-flag=--a', '--browser-flag=--b=c' ] ),
 		{ ...usual, seconds: 12.5, skip: 3, json: true, headless: true, sandbox: false, browser: 'C:\\Program Files\\x.exe', flags: [ '--a', '--b=c' ] } );
+	assert.equal( parse( [ 'localhost:5173', '--runs', '3' ] ).runs, 3 );
+	assert.deepEqual( parse( [ 'compare', 'before-1.json', 'before-2.json', 'after.json' ] ), { files: [ 'before-1.json', 'before-2.json', 'after.json' ], json: false } );
+	assert.equal( parse( [ './compare' ] ).address, './compare', 'a game can have this name too' );
+	assert.equal( parse( [ 'compare', '--help' ] ).help, true );
 	for ( const x of [ '--help', '-h' ] ) assert.equal( parse( [ x ] ).help, true );
 	for ( const x of [ '--version', '-v' ] ) assert.equal( parse( [ x ] ).version, true );
 	assert.equal( parse( [ '--wrong', '--help' ] ).help, true, 'help is what this person needs' );
@@ -138,6 +142,7 @@ test( 'wrong options', () => {
 	wrong( [ '--seconds', '--json', 'a.com' ], /--seconds needs a number from 1 to 600/ );
 	for ( const x of [ 'abc', '30s', '2,5', '0', '-5', '601', 'Infinity', 'NaN', '' ] ) wrong( [ 'a.com', `--seconds=${ x }` ], /--seconds needs a number from 1 to 600/ );
 	for ( const x of [ 'abc', '-1', '601', '', ' ' ] ) wrong( [ 'a.com', `--skip=${ x }` ], /--skip needs a number from 0 to 600/ );
+	for ( const x of [ '0', '21', '2.5', 'abc', '' ] ) wrong( [ 'a.com', `--runs=${ x }` ], /--runs needs a whole number from 1 to 20/ );
 	wrong( [ 'a.com', '--browser' ], /--browser needs a name or a path/ );
 	wrong( [ 'a.com', '--browser=' ], /--browser needs a name or a path/ );
 	wrong( [ 'a.com', '--json=yes' ], /--json takes no value/ );

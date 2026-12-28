@@ -29,12 +29,34 @@ npx whylag https://example.com/game --skip 10 --seconds 30
 |---|---|
 | `--skip 10` | Leaves out the first 10 seconds, the loading screen for example |
 | `--seconds 30` | Records for 30 seconds. Ctrl+C ends it early and still prints the answer |
+| `--runs 3` | Does all of this three times, each time with an empty profile, and gives the middle values |
 | `--browser firefox` | `chrome`, `edge`, `chromium`, `firefox`, or the path of one |
 | `--json` | Prints all numbers, for scripts and AI coding tools |
 
 It needs Node.js 22 or later.
 
 The answer names the cause and the functions that took the most time. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
+
+**Did a change help?** Record the game before and after it, three times each, and compare:
+
+```
+npx whylag localhost:5173 --runs 3 --json > before.json
+npx whylag localhost:5173 --runs 3 --json > after.json
+npx whylag compare before.json after.json
+```
+
+A test page with a film over blurred panels, before and after the panels were hidden, as the tool had recommended:
+
+```
+                               before (3 runs)             after (3 runs)
+Frames per second              21.1 (20.6 to 21.1)         165 (165 to 165)            better, +684%
+Usual frame                    47.9 ms (47.7 to 48.2 ms)   6.0 ms (6.0 to 6.1 ms)      better, -87%
+...
+Main cause before: The GPU could not keep up (3 of 3 runs)
+Main cause after: nothing was too slow (3 of 3 runs)
+```
+
+It says "better" or "worse" only if the ranges do not touch and there are enough runs. With three and three, two equal games would still look like that in one of ten comparisons, in each line. With five and five, in one of 126. It also warns if the browser, the graphics chip or the picture size is not the same.
 
 **2. Check a running game in any browser, Safari too.** Open the developer console, paste the content of [`dist/whylag.js`](dist/whylag.js), and a small panel appears. When you paste for the first time, Chrome and Firefox ask you to type `allow pasting`. In Safari, first switch on "Show features for web developers" in the advanced settings. If the game sits inside another page, select its frame in the console before.
 
@@ -92,11 +114,13 @@ It also counts shaders that were built twice, and tells you when the browser dra
 | `pixels` | Drawing the pixels | Lower render scale, cheaper full-screen effects |
 | `geometry` | The vertices | Simpler models, do not draw what nobody sees |
 | `commands` | The number of draw calls | Merge objects, use instancing |
-| `effects` | HTML effects over the game, such as `backdrop-filter: blur()`. It names the elements | Remove them, or make them much smaller |
+| `effects` | HTML effects over the game, such as `backdrop-filter: blur()`. It names the elements, and says if nobody can see them | Remove them, make them much smaller, or hide what is covered |
 | `compositing` | Showing the picture: the browser needs that time | Smaller canvas, no multisampling |
 | `other` | New data in every frame, compute shaders | Upload less, compute less |
 
 Glass menus over a game are easy to overlook. On our laptop, one blurred layer over the whole screen costs Firefox about 5 ms for every picture and Chrome 1 to 2 ms, 32 of them 340 ms and 45 ms. A game cannot see this work of the browser by itself.
+
+**They cost the same when nobody sees them,** for example under a film. Firefox draws them anyway, Chrome does if one could see through the cover, as through most canvases. We measured it three times: under a canvas, 24 blurred layers cost Chrome at least 24 ms for every picture, and 5 cost Firefox at least 20 ms. With `visibility: hidden`, the page was as fast as without them.
 
 ## For AI coding tools
 
@@ -222,6 +246,8 @@ Use it for finding problems, not in the version your players get.
 - **Textures from a canvas or an image in Firefox** cost time that no page can see. The report says `gpu` and gives a hint, and `testGpu()` finds out.
 - **Games that keep WebGL functions in variables,** such as `const set = gl.uniform4f`, and draw thousands of objects. If the browser stops the page inside such a call, the report can say `script` instead of `gpu`. `testGpu()` found the GPU in our tests, and the command runs it by itself from 3,000 draw calls per picture. Phaser 3 and 4 keep some functions this way, but we saw the wrong answer only on a test page of our own.
 - **`testGpu()` is less exact** with render bundles, indirect draw calls, occlusion queries and transform feedback. If it cannot tell whether the geometry or the draw calls cost more, it says `geometry or commands`.
+
+- **"Probably covered by other elements"** means that the cover could have transparent places, as a canvas or an image can. Nobody but you can tell, so look before you hide what is below it.
 
 **What it cannot see**
 

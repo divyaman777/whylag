@@ -119,6 +119,34 @@ test( 'finds the effects that are under something else', () => {
 
 } );
 
+test( 'very many effects do not stop the page', () => inBrowser( {}, ( browser ) => {
+
+	for ( let i = 0; i < 100; i ++ ) browser.addElement( { names: 'layer', style: blur, box: [ i, i, 600, 400 ] } );
+	for ( let i = 0; i < 100; i ++ ) browser.addElement( { style: { pointerEvents: 'none' } } );
+	browser.addElement( { tag: 'canvas' } );
+	const effects = findEffects(), { getComputedStyle, performance } = globalThis;
+	let questions = 0;
+	globalThis.getComputedStyle = ( ...args ) => { questions ++; return getComputedStyle( ...args ); };
+
+	try {
+
+		assert.equal( findCovered( effects ).length, 100 );
+		assert.ok( questions <= 2 * browser.elements.length, `${ questions } questions about ${ browser.elements.length } elements` );
+
+		// Each look at a point takes 10 ms here. It ends after a tenth of a second, and the largest ones come first.
+
+		let time = 0;
+		const { elementsFromPoint } = document;
+		globalThis.performance = { now: () => time };
+		document.elementsFromPoint = ( x, y ) => { time += 10; return elementsFromPoint( x, y ); };
+		const found = findCovered( effects );
+		assert.ok( time <= 500 && found.length > 0 && found.length < 10, `${ found.length } after ${ time } ms` );
+		assert.equal( found[ 0 ].element, effects[ 0 ].element );
+
+	} finally { Object.assign( globalThis, { getComputedStyle, performance } ); }
+
+} ) );
+
 test( 'names the three largest kinds, with nothing in the names that a class cannot contain', () => inBrowser( {}, ( browser ) => {
 
 	assert.equal( nameEffects( [] ), '' );

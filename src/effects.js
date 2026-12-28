@@ -6,6 +6,7 @@
 const NAMES = { 'backdrop-filter': [ 'backdropFilter', 'webkitBackdropFilter' ], filter: [ 'filter' ], 'mix-blend-mode': [ 'mixBlendMode' ] };
 const OFF = { backdropFilter: 'none', webkitBackdropFilter: 'none', filter: 'none', mixBlendMode: 'normal' };
 const PLACES = [ 0, 0.25, 0.5, 0.75, 1 ]; // in what can be seen of an element, from one edge to the other
+const PATIENCE = 100; // milliseconds for all of them, see findCovered()
 const PICTURES = [ 'canvas', 'video', 'img', 'iframe', 'object', 'embed' ]; // they can have transparent places, and nobody can ask them
 
 /** The elements with such effects that can be seen at the moment, the largest first. A worker has none. */
@@ -39,25 +40,36 @@ export function findEffects() {
 
 /**
  * Those of the effects that lie under something else, so that nobody sees them. Browsers draw them all the same: Firefox always, Chrome if a page could
- * see through the cover, as through most canvases. Measured with a canvas on top: 24 blurred layers cost 24 ms per picture in Chrome, 5 cost 20 ms in
- * Firefox, and nothing at all with `visibility: hidden`.
+ * see through the cover, as through most canvases. Measured three times with a canvas on top: 24 blurred layers cost at least 24 ms per picture in
+ * Chrome, 5 cost at least 20 ms in Firefox. With `visibility: hidden`, the page was as fast as without them.
  *
  * `isCertain`: one plain element covers all of it. Otherwise it is only likely, because the cover is a picture or has an unusual shape, or because the
- * effect can be larger than its element.
+ * effect can be larger than its element. The page stands still meanwhile. So if there are very many, the smallest ones are not looked at.
  */
 export function findCovered( effects ) {
 
-	const page = globalThis.document, found = [], boxOf = ( element ) => element.getBoundingClientRect();
+	const page = globalThis.document, found = [], end = performance.now() + PATIENCE, boxOf = ( element ) => element.getBoundingClientRect();
 	if ( effects.length === 0 || page?.elementsFromPoint === undefined ) return found;
 
 	const outer = ( element ) => { let e = element; for ( let root = e.getRootNode(); root !== page && root?.host; root = e.getRootNode() ) e = root.host; return e; }; // the browser only names what lies outside of a shadow root
-	const boxes = effects.map( ( { element } ) => boxOf( element ) );
+	const boxes = effects.map( ( { element } ) => boxOf( element ) ), looks = new Map(), stacks = new Map(); // what is known about an element, and about a point
+	const know = ( map, key, ask ) => { if ( map.has( key ) === false ) map.set( key, ask() ); return map.get( key ); };
+	const lookOf = ( element ) => know( looks, element, () => describeCover( element ) ), at = ( x, y ) => know( stacks, `${ x } ${ y }`, () => page.elementsFromPoint( x, y ) );
+
+	/** Does this element hide what lies below it? True: certainly, false: probably, null: no. */
+	const hides = ( cover, below ) => {
+
+		let { isSure } = lookOf( cover );
+		for ( let e = cover; e && isSure !== null && e.contains( below ) === false; e = e.parentElement ) { const { isFaint, isShaped } = lookOf( e ); isSure = isFaint ? null : isSure && isShaped === false; } // what contains both changes both
+		return isSure;
+
+	};
 
 	// The browser tells what lies at a point, but leaves out what ignores the mouse. An animation that stands still changes that for this moment, see
 	// switchOff(). Nobody sees it, because nothing is drawn meanwhile.
 
 	const isNear = ( a ) => boxes.some( ( b ) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom );
-	const ignored = [ ...page.querySelectorAll( '*' ) ].filter( ( element ) => getComputedStyle( element ).pointerEvents === 'none' && isNear( boxOf( element ) ) );
+	const ignored = [ ...page.querySelectorAll( '*' ) ].filter( ( element ) => lookOf( element ).isIgnored && isNear( boxOf( element ) ) );
 	const animations = ignored.map( ( element ) => element.animate( [ { pointerEvents: 'auto' }, { pointerEvents: 'auto' } ], { duration: 1e9 } ) );
 	for ( const animation of animations ) animation.pause();
 
@@ -65,8 +77,9 @@ export function findCovered( effects ) {
 
 		effects.forEach( ( effect, i ) => {
 
+			if ( performance.now() > end ) return;
 			const element = outer( effect.element ), { left, top, right, bottom } = boxes[ i ], place = ( from, to, all, part ) => { const a = Math.max( from, 0 ) + 1, b = Math.min( to, all ) - 1; return a + part * ( b - a ); };
-			const points = PLACES.flatMap( ( x ) => PLACES.map( ( y ) => page.elementsFromPoint( place( left, right, innerWidth, x ), place( top, bottom, innerHeight, y ) ) ) ).filter( ( list ) => list.includes( element ) );
+			const points = PLACES.flatMap( ( x ) => PLACES.map( ( y ) => at( place( left, right, innerWidth, x ), place( top, bottom, innerHeight, y ) ) ) ).filter( ( list ) => list.includes( element ) );
 			if ( points.length < PLACES.length ** 2 / 2 ) return; // round corners do not belong to it. But if it is hardly there at all, something else is going on, such as an open dialog
 
 			const covers = points.map( ( list ) => list.slice( 0, list.indexOf( element ) ).filter( ( x ) => element.contains( x ) === false ).map( ( x ) => [ x, hides( x, element ) ] ).filter( ( [ , how ] ) => how !== null ) );
@@ -83,24 +96,18 @@ export function findCovered( effects ) {
 
 }
 
-/** Does this element hide what lies below it? True: certainly, false: probably, null: no. */
-function hides( cover, below ) {
+/**
+ * What matters of an element that could hide others. `isSure`: it hides what is below it, true: certainly, false: probably, null: no. `isFaint`: it and its
+ * content let light through. `isShaped`: it can have holes. `isIgnored`: by the mouse.
+ */
+function describeCover( element ) {
 
-	const own = getComputedStyle( cover ), isSet = ( value ) => /^(none)?$/.test( value ?? '' ) === false;
-	const hasColour = /^$|^transparent$|^rgba|\//.test( own.backgroundColor ) === false && /^(border|padding|content)-box$/.test( own.backgroundClip );
-	if ( hasColour === false && isSet( own.backgroundImage ) === false && PICTURES.includes( cover.localName ) === false ) return null;
-
-	let isSure = hasColour;
-
-	for ( let e = cover; e && e.contains( below ) === false; e = e.parentElement ) { // what contains both changes both
-
-		const style = getComputedStyle( e );
-		if ( Number( style.opacity ) < 1 || style.mixBlendMode !== 'normal' ) return null;
-		if ( isSet( style.filter ) || isSet( style.clipPath ) || isSet( style.maskImage ?? style.webkitMaskImage ) ) isSure = false;
-
-	}
-
-	return isSure;
+	const style = getComputedStyle( element ), isSet = ( value ) => /^(none)?$/.test( value ?? '' ) === false;
+	const hasColour = /^$|^transparent$|^rgba|\//.test( style.backgroundColor ) === false && /^(border|padding|content)-box$/.test( style.backgroundClip );
+	return {
+		isSure: hasColour ? true : isSet( style.backgroundImage ) || PICTURES.includes( element.localName ) ? false : null, isFaint: Number( style.opacity ) < 1 || style.mixBlendMode !== 'normal',
+		isShaped: isSet( style.filter ) || isSet( style.clipPath ) || isSet( style.maskImage ?? style.webkitMaskImage ), isIgnored: style.pointerEvents === 'none'
+	};
 
 }
 

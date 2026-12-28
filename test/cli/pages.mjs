@@ -68,6 +68,7 @@ const files = {
 	'/gpu': game( claims( 'gpu' ) ),
 	'/gpu-fails': game( claims( 'gpu', "scope.testGpu = () => Promise.reject( new Error( 'WhyLag: not today.' ) );" ) ),
 	'/gpu-hangs': game( claims( 'gpu', 'scope.testGpu = () => new Promise( () => {} );' ) ),
+	'/gpu-waits': game( claims( 'gpu', 'scope.testGpu = ( { onWait } ) => { onWait( true ); return new Promise( () => {} ); };' ) ),
 
 	// A page that wants to tell people and AI tools what to do, and one whose recorder is of no use any more
 

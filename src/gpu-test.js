@@ -4,6 +4,8 @@
  * itself, it goes on without any draw calls, and last without a new picture for the browser to show. What is left are new data and compute
  * shaders. What counts is how fast the pictures come out each time: the time that disappears is what the game would gain.
  *
+ * The game has to be slow while this runs. In a faster scene, something else can cost the most, see moments.js.
+ *
  * It works in every browser and needs no timer queries. The picture is wrong for up to ten seconds, and longer in a very slow game or if the times
  * jump so much that more rounds are needed. What the game draws only once during that time, for example a shadow map that is never updated, stays
  * wrong until the page is loaded again.
@@ -13,6 +15,7 @@ import { createPatches, nativeOf } from './patches.js';
 import { GL_DRAWS, GL_MULTI_DRAWS } from './draw-calls.js';
 import { findCovered, findEffects, nameEffects, switchOff } from './effects.js';
 import { findStops, savings, split } from './explain.js';
+import { ALIKE } from './moments.js';
 import { holdLoops } from './pace.js';
 
 const SCISSOR_BOX = 0x0C10, SCISSOR_TEST = 0x0C11;
@@ -39,13 +42,14 @@ const wait = ( ms ) => new Promise( ( resolve ) => nativeOf( 'setTimeout' ).call
 /**
  * @param {Object} recorder - What the running recorder knows: `framesSince( time )`, `isOpen( time )`: whether the GPU still has work that is
  * older, `extensions`: prototypes of WebGL extensions with drawing functions, `contextOf( extension )`, `onStop( end )`: calls `end` if the
- * recorder is stopped during the test, and `low`: frames that are not longer than this are fast enough.
+ * recorder is stopped during the test, `low`: frames that are not longer than this are fast enough, and `part`: how slow the recording was where it was
+ * slow, see slowPart().
  * @param {Object} [options]
  * @param {number} [options.rounds=2] - How often the steps are repeated, so that a change in the game does not look like a result. If the times
  * jump too much to tell, there are up to twice as many.
  * @param {number} [options.seconds=0.5] - Length of a step.
  */
-export async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, low }, { rounds = 2, seconds = 0.5 } = {} ) {
+export async function testGpu( { framesSince, isOpen, extensions, contextOf, onStop, low, part }, { rounds = 2, seconds = 0.5 } = {} ) {
 
 	const root = globalThis, patches = createPatches(), { replace } = patches;
 	const cut = new Map(); // context -> what the game has set there: { on, box, native }
@@ -53,7 +57,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	const natives = [ root.WebGLRenderingContext, root.WebGL2RenderingContext ].map( ( type ) => type && { type, ...Object.fromEntries( [ 'enable', 'disable', 'scissor', 'isEnabled', 'getParameter' ].map( ( name ) => [ name, type.prototype[ name ] ] ) ) } );
 	let step = 'normal', stopped = false, over = false, hasDrawn = false, kept = 0, recorded = 0; // recorded: draw calls per frame that record vertices and had to stay
 	const effects = findEffects(), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
-	let hasWished = false, covered = [], stuck = '', held = 0; // covered: those of the effects that nobody sees. stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame
+	let hasWished = false, covered = [], stuck = '', held = 0, laterMs = null; // covered: those of the effects that nobody sees. stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame. laterMs: how long a picture takes after all steps, see check()
 
 	// Only one pixel may be drawn: the first one of the place that the game draws itself. A pixel outside of it would stay wrong after the test. What the
 	// game sets meanwhile is kept for later.
@@ -242,14 +246,13 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 			await until( 4000, ( ms ) => ms > 1000 * seconds && drawn( start ).length >= ENOUGH );
 			const list = drawn( start );
 			
-			if ( pacing === null ) recorded = kept / Math.max( 1, list.length );
-			else {
+			if ( pacing !== null ) {
 
 				held = ( pacing.skipped - skipped ) / Math.max( 1, list.length );
 				working.push( framesSince( start ).reduce( ( sum, f ) => sum + f.dt - f.waited - f.idle, 0 ) / Math.max( 1, list.length ) );
 				if ( kept > 0 ) isPossible = false; // the browser takes them for a new picture
 
-			}
+			} else if ( step !== 'normal' ) recorded = kept / Math.max( 1, list.length );
 
 			await until( 4000, () => list.every( ( f ) => f.marked === false || f.end > 0 ) );
 			return list;
@@ -273,6 +276,18 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 			steps[ name ].push( list );
 
 		}
+
+	};
+
+	// Without draw calls and without a picture, the game is only tried after all other steps. If it gets fast by itself at that time, this looks like a gain.
+	// So the game is drawn normally once more.
+
+	const check = async () => {
+
+		if ( steps.noDraws.length === 0 && steps.noPicture.length === 0 ) return;
+		const list = await play( 'normal' );
+		if ( stopped ) throw new Error( 'WhyLag: this recorder has been stopped.' );
+		laterMs = list.length < 3 ? 0 : pace( list ); // 0: nothing is drawn any more, so it is another scene
 
 	};
 
@@ -322,7 +337,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 			gpuMs: known ? [ ...three, steps.noDraws ].map( ( lists ) => lists.length > 0 ? average( lists.map( ( list ) => gpuTime( list ) ) ) : 0 ) : null, gpuMostMs: known ? average( steps.normal.map( ( list ) => gpuTime( list, most ) ) ) : null, gpuLeastMs: known ? average( ( steps.noDraws.length > 0 ? steps.noDraws : steps.oneTriangle ).map( ( list ) => gpuTime( list, least ) ) ) : null, withoutGpuMs: known ? average( last.map( without ) ) : null, pageMs: steps.noPicture.length > 0 ? average( working ) : null,
 			limited: known && stillMatters( steps.oneTriangle ), limitedWithoutDraws: known && isLimit( steps.noDraws.flat() ), limitedWithoutPicture: held > 0.5,
 			gpuShare: known ? 1 - average( normal.map( without ) ) / average( normal.map( ( f ) => f.dt ) ) : waits( normal ), idleShare: free( normal ), idleAfter: free( last ),
-			chance: doubt( Object.values( steps ).filter( ( lists ) => lists.length >= steps.normal.length ).map( ( lists ) => lists.map( pace ) ) ), gpuChance: known ? doubt( three.map( ( lists ) => lists.map( ( list ) => gpuTime( list ) ) ) ) : 0, low, recorded, effects: nameEffects( effects ), covered: nameEffects( covered ), surelyCovered: covered.length > 0 && covered.every( ( e ) => e.isCertain ), stuck, place: root.document === undefined ? 'worker' : root.parent !== undefined && root.parent !== root ? 'embedded' : null,
+			chance: doubt( Object.values( steps ).filter( ( lists ) => lists.length >= steps.normal.length ).map( ( lists ) => lists.map( pace ) ) ), gpuChance: known ? doubt( three.map( ( lists ) => lists.map( ( list ) => gpuTime( list ) ) ) ) : 0, laterMs, recordedMs: part.pictureMs, slowSeconds: part.seconds, low, recorded, effects: nameEffects( effects ), covered: nameEffects( covered ), surelyCovered: covered.length > 0 && covered.every( ( e ) => e.isCertain ), stuck, place: root.document === undefined ? 'worker' : root.parent !== undefined && root.parent !== root ? 'embedded' : null,
 			...Object.fromEntries( [ 'draws', 'sealed', 'dispatches', 'vertices', 'bytes' ].map( ( name ) => [ name, usually( name ) ] ) )
 		};
 
@@ -343,8 +358,9 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 		// Not in WebGL 1: without a picture nobody waits for the GPU, so everything would look fast.
 
 		if ( isKnown() && isSlow( steps.noDraws.length > 0 ? steps.noDraws : steps.oneTriangle ) ) { await repeat( [ 'noPicture' ] ); if ( steps.noPicture.length > 0 ) names.push( 'noPicture' ); }
+		await check();
 		result = conclude();
-		while ( result.unclear && steps.normal.length < 2 * rounds && isLate() === false ) { await repeat( names, 1 ); result = conclude(); }
+		while ( result.unclear && steps.normal.length < 2 * rounds && isLate() === false ) { await repeat( names, 1 ); await check(); result = conclude(); }
 
 	} finally { end(); }
 
@@ -375,7 +391,8 @@ export function doubt( steps ) {
  * What the times mean. The shares tell how much shorter a frame gets without the HTML effects of the page, without the pixels, without the geometry,
  * without `commands`: everything else the GPU has to do for the draw calls, without `compositing`: what else the browser does to show a new
  * picture, and without `other`: new data and compute shaders. What was not measured is null: the page has no effects, or the game was fast enough
- * by then, or limited by the page itself. `main` is null if nothing of this limits the game, or if the game is fast enough.
+ * by then, or limited by the page itself. `main` is null if nothing of this limits the game, or if the game is fast enough. Whether it is, the recording
+ * knows better than this short test: if something was too slow there, the GPU is never called fast enough here.
  *
  * `gpuMs`: how long the GPU was busy normally, without pixels, with one triangle, and without draw calls, `gpuMostMs`: how long at most normally,
  * `gpuLeastMs`: how long at least in the last of these steps, `withoutGpuMs`: what the page or the screen need anyway. All are null if nobody knows.
@@ -385,10 +402,15 @@ export function doubt( steps ) {
  * busy, `idleAfter`: the same with one triangle. `chance`: a smaller gain may be chance, see doubt(). Then `unclear` is true, and `main` is null.
  * `gpuChance`: the same for gains that are calculated from `gpuMs`.
  *
- * `effects`: the names of the HTML effects, `covered`: of those that nobody sees, probably or `surelyCovered`, `stuck`: of those that cannot be switched off, `place`: 'worker' or 'embedded' if this test does not
- * see all of the page.
+ * `recordedMs`: how long a picture took where the recording was slow, 0 if nothing was too slow, `slowSeconds`: how long it was like that, 0 if only single
+ * pictures took too long. If the game was faster than that during the test, `faster` is true. Then `main` is null and only the text names what the test has
+ * found, because it need not be the reason.
+ * `laterMs`: how long a picture took after the last step, null if this was not tried.
+ *
+ * `effects`: the names of the HTML effects, `covered`: of those that nobody sees, probably or `surelyCovered`, `stuck`: of those that cannot be
+ * switched off, `place`: 'worker' or 'embedded' if this test does not see all of the page.
  */
-export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, withoutPictureMs = null, gpuMs, gpuMostMs = gpuMs?.[ 0 ], gpuLeastMs = gpuMs?.[ withoutDrawsMs === null ? 2 : 3 ], withoutGpuMs, pageMs = withoutPictureMs, limited, limitedWithoutDraws = true, limitedWithoutPicture = true, gpuShare = 1, idleShare = 0, idleAfter = 0, chance = 0, gpuChance = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0, effects = '', covered = '', surelyCovered = false, stuck = '', place = null } ) {
+export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, withoutPictureMs = null, gpuMs, gpuMostMs = gpuMs?.[ 0 ], gpuLeastMs = gpuMs?.[ withoutDrawsMs === null ? 2 : 3 ], withoutGpuMs, pageMs = withoutPictureMs, limited, limitedWithoutDraws = true, limitedWithoutPicture = true, gpuShare = 1, idleShare = 0, idleAfter = 0, chance = 0, gpuChance = 0, laterMs = null, recordedMs = 0, slowSeconds = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0, effects = '', covered = '', surelyCovered = false, stuck = '', place = null } ) {
 
 	const count = ( n ) => Math.round( n ).toLocaleString( 'en-US' ), ms = ( n ) => n < 10 ? n.toFixed( 1 ) : n.toFixed( 0 ), percent = ( part ) => `${ Math.round( 100 * part ) }%`, share = ( part ) => part === null ? null : frameMs > 0 ? part / frameMs : 0;
 
@@ -433,8 +455,14 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 
 	const gains = { effects: html, pixels, geometry: unsure ? null : geometry, commands: unsure ? null : rest, compositing, other };
 	const shares = Object.fromEntries( Object.entries( gains ).map( ( [ name, gain ] ) => [ name, share( gain ) ] ) );
-	const largest = Math.max( geometry, rest, ...Object.values( gains ) ), hasGain = frameMs > low && share( largest ) >= NOTICEABLE, unclear = hasGain && apart( frameMs, frameMs - largest ) < Math.max( chance, largest === html || largest === pixels ? 0 : gpuChance );
-	const main = hasGain === false || unclear ? null
+	const faster = frameMs < ALIKE * recordedMs, isFine = frameMs <= low && ( faster || ! ( recordedMs > 0 ) );
+	const largest = Math.max( geometry, rest, ...Object.values( gains ) ), hasGain = isFine === false && share( largest ) >= NOTICEABLE;
+
+	// What only the last steps have found does not count if the game was as fast as they are afterwards, see check().
+
+	const hasChanged = laterMs !== null && largest > Math.max( html, pixels, measured ) && laterMs - ( frameMs - largest ) < NOTICEABLE * laterMs;
+	const unclear = hasGain && ( hasChanged || apart( frameMs, frameMs - largest ) < Math.max( chance, largest === html || largest === pixels ? 0 : gpuChance ) );
+	const found = hasGain === false || unclear ? null
 		: unsure && Math.max( html, compositing, other ) <= Math.max( pixels, rest ) ? ( pixels >= rest ? 'pixels' : 'geometry or commands' )
 			: Object.keys( shares ).reduce( ( a, b ) => shares[ b ] > shares[ a ] ? b : a );
 
@@ -456,7 +484,7 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 
 	const reason = `${ withoutPictureMs === null ? '' : 'It was not faster without a new picture either. ' }Look for a frame limit in the code, in the browser or of the screen.`;
 	const free = gpuMs !== null && idleShare >= NOTICEABLE ? ` For at least ${ percent( idleShare ) } of the time neither the page nor the GPU had anything to do for the game. ${ reason }` : '';
-	const nothing = frameMs <= low ? `This game runs at ${ count( 1000 / frameMs ) } pictures per second, so the GPU is fast enough.`
+	const nothing = isFine ? `This game runs at ${ count( 1000 / frameMs ) } pictures per second, so the GPU is fast enough.`
 		: unclear ? 'The times change so much from one round to the next that this test cannot tell. Either the game does very different things at the moment, or something else keeps the graphics chip busy, for example another page or another program. Try it again in a quiet scene.'
 			: gpuShare < NOTICEABLE ? `So the GPU is not what limits this game right now.${ free }`
 				: gpuMs === null ? `None of these alone makes a noticeable difference. ${ work.length > 0 ? `WebGL 1 does not tell whether it is the ${ work.join( ' and ' ) } per frame, or something other than the GPU.` : 'It is something else, and WebGL 1 does not tell whether the GPU is busy with it.' }`
@@ -464,10 +492,26 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 
 	// What is the limit when that has been solved?
 
-	const next = main === null || main === 'effects' || main === 'compositing' ? '' : share( html ) >= NOTICEABLE ? ` The HTML effects of the page cost ${ ms( html ) } ms as well${ covered !== '' && covered === effects ? '.' : `: ${ effects }.` }${ hiding }`
+	const next = found === null || found === 'effects' || found === 'compositing' ? '' : share( html ) >= NOTICEABLE ? ` The HTML effects of the page cost ${ ms( html ) } ms as well${ covered !== '' && covered === effects ? '.' : `: ${ effects }.` }${ hiding }`
 		: gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for at least ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do for the game. ${ reason }` : '.' }` : '';
-	const text = `GPU test: a picture takes ${ ms( frameMs ) } ms, ${ withoutEffectsMs === null ? '' : `${ ms( withoutEffectsMs ) } ms without HTML effects, ` }${ ms( withoutPixelsMs ) } ms without pixels, and ${ ms( oneTriangleMs ) } ms with only one triangle per draw call. ${ main === null ? nothing : advice[ main ] }${ next }`;
+	const less = `${ withoutEffectsMs === null ? '' : `${ ms( withoutEffectsMs ) } ms without HTML effects, ` }${ ms( withoutPixelsMs ) } ms without pixels, and ${ ms( oneTriangleMs ) } ms with only one triangle per draw call.`;
+	const answer = found === null ? '' : `${ advice[ found ] }${ next }`;
 
-	return { frameMs, withoutEffectsMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, withoutPictureMs, main, unclear, shares, text };
+	// In a faster scene, something else can cost the most. So nobody may take what was found there for the reason.
+
+	const elsewhere = () => `${ slowSeconds > 0 ? `the game was faster during the test than in the recording. A picture took ${ ms( frameMs ) } ms, and ${ ms( recordedMs ) } ms where it was slow. So the test does not show what made it slow there. Try it again while it is slow.`
+		: `a picture took ${ ms( frameMs ) } ms, and the slow ones of the recording took ${ ms( recordedMs ) } ms. There are too few of them for this test, so it does not show what made them slow.` }${ answer && ` In the faster scene, a picture takes ${ less } ${ answer }` }`;
+	const text = `GPU test: ${ faster ? elsewhere() : `a picture takes ${ ms( frameMs ) } ms, ${ less } ${ answer || nothing }` }`, main = faster ? null : found;
+
+	return { frameMs, withoutEffectsMs, withoutPixelsMs, oneTriangleMs, withoutDrawsMs, withoutPictureMs, main, unclear, faster, shares, text };
+
+}
+
+/** The same result next to another part of the recording. A test from a menu must not say that the GPU is fast enough for a level that was slow later. */
+export function adapt( result, { pictureMs, seconds } ) {
+
+	if ( pictureMs === 0 ) return result; // nothing in this part says anything else
+	const measured = { ...result.measured, recordedMs: pictureMs, slowSeconds: seconds }, other = judge( measured );
+	return other.text === result.text ? result : { ...other, measured };
 
 }

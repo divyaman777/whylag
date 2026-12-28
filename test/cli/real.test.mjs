@@ -391,6 +391,15 @@ for ( const name of names ) {
 			assert.doesNotMatch( x.pages[ 0 ].notes.join( ' ' ), /Stopped after/, 'the recording itself was not stopped early' );
 
 		} );
+		await t.test( 'Ctrl+C while it waits for a slow moment', { skip: windows && 'a program cannot send Ctrl+C on Windows' }, async () => {
+
+			const x = await record( '/gpu-waits', { during: async ( { child, says } ) => { await says( /Waiting up to 20 seconds for a slow moment/ ); child.kill( 'SIGINT' ); } } );
+			plays( x, /waits$/ );
+			assert.doesNotMatch( x.err, /Testing the GPU/ );
+			assert.equal( x.pages[ 0 ].gpuTest, null );
+			assert.doesNotMatch( x.pages[ 0 ].notes.join( ' ' ), /Stopped after/, 'the recording itself was not stopped early' );
+
+		} );
 
 	} ) );
 

@@ -16,10 +16,10 @@ const made = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ), chrome = path.jo
 if ( windows === false ) fs.symlinkSync( path.join( here, 'fake-browser.mjs' ), chrome );
 test.after( () => fs.rmSync( made, { recursive: true } ) );
 
-const run = ( mode, { program = chrome, out = 'pipe', args = [ '--seconds', '3' ], env = {} } = {} ) => {
+const run = ( mode, { program = chrome, out = 'pipe', args = [ '--seconds', '3' ], env = {}, hasWindow = false } = {} ) => {
 
 	const folder = fs.mkdtempSync( path.join( os.tmpdir(), 'st-' ) ); // everything of this run lands here
-	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/whylag.mjs' ), 'localhost:1234', '--headless', '--browser', program, ...args ], { encoding: 'utf8', stdio: [ 'ignore', out, 'pipe' ], env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
+	const { status, stdout, stderr } = spawnSync( process.execPath, [ path.join( here, '../../bin/whylag.mjs' ), 'localhost:1234', ...( hasWindow ? [] : [ '--headless' ] ), '--browser', program, ...args ], { encoding: 'utf8', stdio: [ 'ignore', out, 'pipe' ], env: { ...process.env, FAKE: mode, TMPDIR: folder, ...env } } );
 	assert.deepEqual( fs.readdirSync( folder ), [], 'a folder was left' );
 	fs.rmdirSync( folder );
 	return { status, stdout, stderr, last: stderr.trim().split( '\n' ).pop() };
@@ -173,7 +173,7 @@ test( 'the GPU is tested where that helps', { skip }, () => {
 
 	// The recorder in the page says these numbers. The words are always made by the command.
 
-	const measured = { frameMs: 40, withoutPixelsMs: 10, oneTriangleMs: 9, gpuMs: null, withoutGpuMs: null, draws: 5, vertices: 100, bytes: 0, limited: true }, args = [ '--seconds', '1' ];
+	const measured = { frameMs: 40, withoutPixelsMs: 10, oneTriangleMs: 9, gpuMs: null, withoutGpuMs: null, draws: 5, vertices: 100, bytes: 0, limited: true, recordedMs: 45, slowSeconds: 1 }, args = [ '--seconds', '1' ];
 	const cause = ( name, more ) => ( { cause: name, share: 1, ms: 600, frames: 10, calls: {}, hint: '', next: null, ...more } ), idle = { main: 'idle', slowFrames: 10, slowMs: 600 };
 	const play = ( report, more, json = [] ) => run( JSON.stringify( { report, test: { measured, text: 'invented' }, ...more } ), { args: [ ...args, ...json ] } );
 
@@ -199,6 +199,32 @@ test( 'the GPU is tested where that helps', { skip }, () => {
 		assert.equal( failed.status, 0 );
 
 	}
+
+} );
+
+test( 'the GPU is tested where the game is slow', { skip }, () => {
+
+	const measured = { frameMs: 10, withoutPixelsMs: 10, oneTriangleMs: 10, gpuMs: null, withoutGpuMs: null, draws: 5, vertices: 100, bytes: 0, limited: true, low: 20, recordedMs: 43, slowSeconds: 7 };
+	const timeline = Array.from( { length: 15 }, ( _, i ) => ( { second: i + 1, frames: 23, longestFrameMs: 43, recordedMs: 1000, canvas: null } ) );
+	const report = { main: 'gpu', steady: false, slowFrames: 100, slowMs: 6000, timeline, slowest: { from: 5, to: 12, fps: 23 } }, play = ( more, args, options ) => run( JSON.stringify( { report, test: { measured }, ...more } ), { args: [ '--seconds', '1', ...args ], ...options } );
+	const waits = /^The game runs faster now than in the slow part of the recording\. Waiting up to 20 seconds for a slow moment, to test the GPU there\.(.*)\nTesting the GPU for a few seconds/m;
+
+	// Only somebody with a window can go back
+
+	const x = play( { waits: true }, [] ), y = play( { waits: true }, [ '--json' ], { hasWindow: true, env: { DISPLAY: ':0' } } ), [ { gpuTest } ] = JSON.parse( y.stdout );
+	assert.equal( waits.exec( x.stderr )?.[ 1 ], '', x.stderr );
+	assert.equal( waits.exec( y.stderr )?.[ 1 ], ' If you can, go back to where it was slow.', y.stderr );
+
+	const words = 'GPU test: the game was faster during the test than in the recording. A picture took 10 ms, and 43 ms where it was slow. So the test does not show what made it slow there. Try it again while it is slow. To test the GPU where the game is slow, use --seconds 6: then the recording ends there, if the game does the same again.';
+	assert.ok( x.stdout.includes( `\n${ words }\n` ), x.stdout );
+	assert.deepEqual( [ gpuTest.main, gpuTest.faster, gpuTest.text, gpuTest.measured.recordedMs ], [ null, true, words, 43 ] );
+
+	// It does not have to wait. And a page that says something else than its own report
+
+	const z = play( { test: { measured: { ...measured, recordedMs: 0, slowSeconds: 0 } } }, [] );
+	assert.doesNotMatch( z.stderr, /Waiting/ );
+	assert.match( z.stdout, /\nGPU test: a picture took 10 ms, and the slow ones of the recording took 60 ms\./ );
+	assert.doesNotMatch( z.stdout, /fast enough/ );
 
 } );
 

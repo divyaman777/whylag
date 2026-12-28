@@ -201,11 +201,16 @@ export interface GpuTest {
 	 * - `compositing`: what else the browser does to show a new picture
 	 * - `other`: new data in every frame, compute shaders, or something else that is not a draw call
 	 * - `geometry or commands`: these two cannot be told apart in this game
-	 * - `null`: the game is fast enough, none of them alone makes much difference, or the test cannot tell
+	 * - `null`: the game is fast enough, none of them alone makes much difference, or the test cannot tell, see `unclear` and `faster`
 	 */
 	main: 'effects' | 'pixels' | 'geometry' | 'commands' | 'compositing' | 'other' | 'geometry or commands' | null;
 	/** The times change so much from one round to the next that the test cannot tell. `main` is `null` then. */
 	unclear: boolean;
+	/**
+	 * The game was faster during the test than where the recording was slow, so the test does not show what made it slow there. `main` is `null` then.
+	 * `text` has both times, and what costs the most in the faster scene.
+	 */
+	faster: boolean;
 	/** How much shorter a frame would be without each of them, from 0 to 1. They do not add up to 1. `null`: not measured, or the test cannot tell. */
 	shares: { effects: number | null; pixels: number; geometry: number | null; commands: number | null; compositing: number | null; other: number | null };
 	/** The result in plain words. */
@@ -229,6 +234,13 @@ export interface GpuTestOptions {
 	rounds?: number | undefined;
 	/** Length of one step. It is longer in a slow game, because 8 frames are needed. Default: 0.5 */
 	seconds?: number | undefined;
+	/**
+	 * If the game is faster now than where the recording was slow, wait up to so many seconds until it is as slow again. Nothing is changed meanwhile, and
+	 * the recording goes on. After that time, the test runs all the same. Default: 0
+	 */
+	wait?: number | undefined;
+	/** Called with `true` if the test has to wait, and with `false` when it begins after that. */
+	onWait?: ( ( isWaiting: boolean ) => void ) | undefined;
 }
 
 /** The running recorder. */
@@ -247,6 +259,8 @@ export interface Scope {
 	 * almost no pixels, and with one triangle per draw call as well. If that does not explain it, also without any draw call, and without a new
 	 * picture for the browser to show. Takes up to ten seconds, longer if the game is very slow or if the times change much. The picture is
 	 * wrong meanwhile, and parts that the game draws only once can stay wrong until the page is loaded again.
+	 *
+	 * Start it while the game is slow, or let it wait for that. In a faster scene, something else can cost the most.
 	 *
 	 * The promise fails if the game does not draw during the test, for example in a hidden tab, and after `stop()`.
 	 */

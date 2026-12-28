@@ -141,7 +141,7 @@ test( 'every default in the types is the one in the source', () => {
 	};
 
 	assert.deepEqual( declared, {
-		DiagnoseOptions: defaults( 'diagnose', 'export function diagnose(' ), GpuTestOptions: defaults( 'gpu-test', 'export async function testGpu(' ),
+		DiagnoseOptions: defaults( 'diagnose', 'export function diagnose(' ), GpuTestOptions: { ...defaults( 'gpu-test', 'export async function testGpu(' ), ...defaults( 'diagnose', 'const test = async (' ) },
 		PanelOptions: defaults( 'panel', 'export function showPanel(' ), PacingOptions: defaults( 'pace', 'export function paceFrames(' ),
 		WarmUpOptions: defaults( 'three-warmup', 'async function run(' ), nonBlockingLinks: defaults( 'three-warmup', 'export function nonBlockingLinks(' )
 	} );

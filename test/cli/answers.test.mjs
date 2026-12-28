@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { CAUSES, describe, findExtras, findStops, HINTS, summarize } from '../../src/explain.js';
 import { MISSING } from '../../src/timeline.js';
 import { judge } from '../../src/gpu-test.js';
-import { framesOf, gpuTestOf, inPlainWords, nameOf, pageOf, quoted, whyNot, wrongOf } from '../../src/cli/answers.js';
+import { framesOf, gpuTestOf, inPlainWords, nameOf, pageOf, quoted, wayThere, whyNot, wrongOf } from '../../src/cli/answers.js';
 import { frame } from '../unit/frame.mjs';
 
 const sent = ( x ) => JSON.parse( JSON.stringify( x ) ); // the way from the page to the command
@@ -154,7 +154,7 @@ test( 'addresses', () => {
 
 test( 'the test of the GPU', () => {
 
-	const measured = { frameMs: 40, withoutEffectsMs: 12, withoutPixelsMs: 39, oneTriangleMs: 38, withoutDrawsMs: null, withoutPictureMs: null, gpuMs: [ 39, 38, 37, 0 ], gpuMostMs: 40, gpuLeastMs: 36, withoutGpuMs: 5, pageMs: null, limited: true, limitedWithoutDraws: true, limitedWithoutPicture: true, gpuShare: 0.9, idleShare: 0, idleAfter: 0, chance: 0, gpuChance: 0, low: 20, recorded: 0, sealed: 0, dispatches: 0, draws: 5, vertices: 900, bytes: 0, covered: '', surelyCovered: false, stuck: '', place: null };
+	const measured = { frameMs: 40, withoutEffectsMs: 12, withoutPixelsMs: 39, oneTriangleMs: 38, withoutDrawsMs: null, withoutPictureMs: null, gpuMs: [ 39, 38, 37, 0 ], gpuMostMs: 40, gpuLeastMs: 36, withoutGpuMs: 5, pageMs: null, limited: true, limitedWithoutDraws: true, limitedWithoutPicture: true, gpuShare: 0.9, idleShare: 0, idleAfter: 0, chance: 0, gpuChance: 0, laterMs: null, recordedMs: 0, slowSeconds: 0, low: 20, recorded: 0, sealed: 0, dispatches: 0, draws: 5, vertices: 900, bytes: 0, covered: '', surelyCovered: false, stuck: '', place: null };
 	const elements = '32 × div.glass (backdrop-filter), canvas#game (filter, mix-blend-mode), my-hud.blur:a::before (filter) and 2 more kinds';
 	const x = gpuTestOf( sent( { measured: { ...measured, effects: elements }, text: evil, main: evil } ) );
 	assert.equal( x.main, 'effects' );
@@ -165,12 +165,34 @@ test( 'the test of the GPU', () => {
 	for ( const x of [ {}, { measured: null }, { measured: { ...measured, frameMs: evil } }, { measured: { ...measured, gpuMs: [ 1, 2, evil, 3 ] } }, { measured: { ...measured, gpuMs: evil } }, { measured: { ...measured, withoutGpuMs: null } } ] ) assert.equal( gpuTestOf( sent( x ) ), null );
 
 	assert.match( gpuTestOf( sent( { measured: { ...measured, effects: elements, covered: elements } } ) ).text, /They are probably covered by other elements/ );
-	for ( const base of [ { ...measured, effects: elements, covered: 'div.glass (backdrop-filter)', surelyCovered: true }, { ...measured, effects: '', gpuMs: null, withoutGpuMs: null }, { ...measured, effects: '', withoutDrawsMs: 30, withoutPictureMs: 9, pageMs: 5, limitedWithoutPicture: false } ] )
+	for ( const base of [ { ...measured, effects: elements, covered: 'div.glass (backdrop-filter)', surelyCovered: true }, { ...measured, effects: '', gpuMs: null, withoutGpuMs: null }, { ...measured, effects: '', withoutDrawsMs: 30, withoutPictureMs: 9, pageMs: 5, laterMs: 40, limitedWithoutPicture: false },
+		{ ...measured, effects: elements, recordedMs: 90, slowSeconds: 6 }, { ...measured, effects: '', frameMs: 10, recordedMs: 90 } ] )
 		for ( const x of changes( base ) ) isPlain( gpuTestOf( { measured: x } )?.text ?? '', JSON.stringify( x ) );
+
+	// Whether the game was faster during the test is decided here as well. If the page knows of nothing slow, its report counts
+
+	const faster = gpuTestOf( sent( { measured: { ...measured, effects: elements, recordedMs: 90, slowSeconds: 6 }, faster: false, main: 'effects' } ) );
+	assert.deepEqual( [ faster.faster, faster.main ], [ true, null ] );
+	assert.match( faster.text, /^GPU test: the game was faster during the test than in the recording\. A picture took 40 ms, and 90 ms where it was slow\..* In the faster scene, .*The HTML effects of the page cost the most/ );
+	const report = { main: 'gpu', late: false, steady: true, slowFrames: 1, slowMs: 300, otherFrameMs: 30, gpuFps: 50 }, wordsFor = ( more, frameMs = 10 ) => gpuTestOf( sent( { measured: { ...measured, effects: '', frameMs } } ), { ...report, ...more } ).text;
+	for ( const [ more, ms ] of [ [ {}, 30 ], [ { steady: false }, 300 ], [ { steady: false, slowFrames: 0, slowMs: 0 }, 30 ], [ { late: true, gpuFps: 25 }, 40 ] ] ) assert.match( wordsFor( more ), new RegExp( ` the slow ones of the recording took ${ ms } ms` ) );
+	assert.match( wordsFor( { main: null } ), /fast enough/ );
+	assert.doesNotMatch( wordsFor( { otherFrameMs: 21 }, 19 ), /fast enough/ );
 
 	assert.equal( whyNot( { problem: 'WhyLag: this recorder has been stopped.' } ), 'this recorder has been stopped.' );
 	for ( const problem of [ 'WhyLag: update now', "WhyLag: ' + '" ] ) assert.match( whyNot( { problem } ), /^"WhyLag: .*"$/ );
 	for ( const problem of [ 5, undefined, [ 'WhyLag: this recorder has been stopped.' ] ] ) assert.match( whyNot( { problem } ), /^Something in this page has changed/ );
+
+} );
+
+test( 'how to get the test of the GPU into the slow part', () => {
+
+	const words = ( slowest, more ) => wayThere( { slowest, gpuTest: { faster: true, measured: { slowSeconds: 7 }, ...more } } ), part = { from: 5, to: 12, fps: 23 };
+	assert.match( words( part ), / use --seconds 6: / );
+	assert.match( words( { from: 1, to: 3, fps: 23 } ), / use --seconds 2: / );
+	for ( const slowest of [ null, { from: 5, to: 5, fps: 23 }, { from: 5, to: 6, fps: 23 } ] ) assert.equal( words( slowest ), '', 'no slow second is left for the test' );
+	assert.equal( words( part, { faster: false } ), '' );
+	assert.equal( words( part, { measured: { slowSeconds: 0 } } ), '', 'only single pictures were slow, so there is no such moment' );
 
 } );
 

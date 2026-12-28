@@ -17,6 +17,8 @@ scope.report( '20' );
 scope.testGpu( 2 );
 // @ts-expect-error - there is no such option
 scope.testGpu( { round: 2 } );
+// @ts-expect-error - a number of seconds is needed
+scope.testGpu( { wait: true } );
 // @ts-expect-error - testGpu() has to be awaited
 console.log( scope.testGpu().main );
 // @ts-expect-error - null if the test cannot tell geometry and draw calls apart

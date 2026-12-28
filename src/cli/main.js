@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import { addresses, answer, didNotOpen, isQuestion } from './address.js';
-import { framesOf, gpuTestOf, inPlainWords, NO_USE, pageOf, quoted, whyNot, wrongOf } from './answers.js';
+import { framesOf, gpuTestOf, inPlainWords, NO_USE, pageOf, quoted, wayThere, whyNot, wrongOf } from './answers.js';
 import { findBrowser } from './browsers.js';
 import { openChrome } from './chrome.js';
 import { nobodyPlayed, pressAll } from './click.js';
@@ -14,12 +14,13 @@ import { NO_SCREEN } from './launch.js';
 import { watchLives } from './lives.js';
 import { HELP, parse, Problem } from './options.js';
 import { busiest, FRAMES, inWords } from './profile.js';
-import { ABILITIES, isFine, RESET, SNAPSHOT, testGpu, WRONG_PAGE } from './recorder.js';
+import { ABILITIES, gpuTestBegins, gpuTestEnds, isFine, RESET, SNAPSHOT, startGpuTest, WRONG_PAGE } from './recorder.js';
 
 const VERSION = JSON.parse( fs.readFileSync( new URL( '../../package.json', import.meta.url ), 'utf8' ) ).version;
 const REPORT = 'Please report it: https://github.com/divyaman777/whylag/issues';
 const SLOW = 50; // milliseconds, from here on the recorder calls a frame slow
 const PATIENCE = 30; // seconds for a page that stands still when the recording ends
+const LULL = 20; // seconds that the test of the GPU may wait for a slow moment
 
 const sleep = ( seconds ) => new Promise( ( resolve ) => setTimeout( resolve, 1000 * seconds ) );
 const spell = ( seconds ) => `${ seconds } second${ seconds === 1 ? '' : 's' }`;
@@ -123,7 +124,7 @@ async function play( { address, seconds, skip, clicks, browser: wanted, flags, h
 		const opened = await Promise.race( [ open( browser, list, { hasWindow: headless === false } ), stopped, over ] ) ? Date.now() : 0; // else a person may have clicked already
 		if ( clicks.length > 0 ) await Promise.race( [ pressAll( browser, clicks, { say } ), stopped, over ] );
 		say( `Recording for ${ spell( skip + seconds ) } in ${ found.name }.${ headless ? '' : ' Play the game in the new window and keep it visible.' }` );
-		const result = await record( browser, { seconds, skip, stop, hasClicked: clicks.length > 0, isFirefox: found.isFirefox } );
+		const result = await record( browser, { seconds, skip, stop, hasClicked: clicks.length > 0, isFirefox: found.isFirefox, headless } );
 		result.notes.push( await nobodyPlayed( browser, opened ) );
 		return { ...result, browser: browser.version };
 
@@ -180,7 +181,7 @@ async function getsBetter( browser, address, why, { hasWindow, hasCode } ) {
 
 }
 
-async function record( browser, { seconds, skip, stop, hasClicked, isFirefox } ) {
+async function record( browser, { seconds, skip, stop, hasClicked, isFirefox, headless } ) {
 
 	const pages = new Map(), lives = watchLives(); // every page keeps its last state, also when it is gone
 	let note = '', cost = 0, isChanged = false, start = 0; // start: after --skip
@@ -251,18 +252,35 @@ async function record( browser, { seconds, skip, stop, hasClicked, isFirefox } )
 
 	const mayBeGpu = report.main === 'gpu' || ( report.main === 'script' && report.drawCalls >= 3000 ) || inPlainWords( report ).includes( 'testGpu()' );
 
-	if ( mayBeGpu && note === '' && ! report.error ) {
+	if ( mayBeGpu && note === '' && ! report.error ) result.notes.push( await askTheGpu( browser, drawn[ 0 ], { ended, headless } ) );
 
-		say( 'Testing the GPU for a few seconds. The picture is wrong meanwhile.' );
-		hint = later( 20, 'The game is very slow, so the test takes longer.' );
-		const [ test ] = await Promise.race( [ browser.ask( testGpu( id ), { limit: 120 } ), ended.then( () => [ null ] ) ] ); // six steps of 13 seconds at most, see gpu-test.js
-		clearTimeout( hint );
-		if ( test ) report.gpuTest = gpuTestOf( test );
-		if ( test !== null && report.gpuTest === null ) result.notes.push( `The GPU test did not work: ${ test === undefined ? 'it took too long.' : whyNot( test ) }` );
+	return result;
+
+}
+
+/**
+ * Tests what keeps the GPU busy, and puts the result into the report. This only helps where the game is slow, so the test may have to wait.
+ * @return {Promise<string>} Why there is no result, or nothing.
+ */
+async function askTheGpu( browser, { id, report }, { ended, headless } ) {
+
+	const ask = ( question, limit ) => Promise.race( [ browser.ask( question, { limit } ).then( ( [ answer ] ) => answer ), ended.then( () => null ) ] );
+
+	if ( await ask( startGpuTest( id, LULL ), 10 ) === true ) {
+
+		say( `The game runs faster now than in the slow part of the recording. Waiting up to ${ LULL } seconds for a slow moment, to test the GPU there.${ headless ? '' : ' If you can, go back to where it was slow.' }` );
+		if ( await ask( gpuTestBegins( id ), LULL + 10 ) === null ) return '';
 
 	}
 
-	return result;
+	say( 'Testing the GPU for a few seconds. The picture is wrong meanwhile.' );
+	const hint = later( 20, 'The game is very slow, so the test takes longer.' ), test = await ask( gpuTestEnds( id ), 120 ); // six steps of 13 seconds at most, see gpu-test.js
+	clearTimeout( hint );
+	if ( test === null ) return '';
+	report.gpuTest = test ? gpuTestOf( test, report ) : null;
+	if ( report.gpuTest === null ) return `The GPU test did not work: ${ test === undefined ? 'it took too long.' : whyNot( test ) }`;
+	report.gpuTest.text += wayThere( report );
+	return '';
 
 }
 

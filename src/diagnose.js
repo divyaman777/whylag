@@ -15,7 +15,8 @@ import { isHolding } from './pace.js';
 import { DRAWING_EXTENSIONS, GL_DRAWS, GL_MULTI_DRAWS } from './draw-calls.js';
 import { arrayBytes, uploadSize } from './upload-size.js';
 import { COARSE, describe, findExtras, findStops, split, summarize } from './explain.js';
-import { testGpu } from './gpu-test.js';
+import { adapt, testGpu } from './gpu-test.js';
+import { isAsSlow, lastFrames, slowPart, until } from './moments.js';
 
 // The first of these questions after a build waits until the shader is ready.
 
@@ -97,7 +98,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	const agent = root.navigator?.userAgent, firefox = Number( /Firefox\/(\d+)/.exec( agent )?.[ 1 ] ), sleepy = firefox < 164; // NaN in other browsers
 	const kind = firefox > 0 ? 'firefox' : /Chrom(e|ium)\//.test( agent ) ? 'chrome' : 'safari', copyTimes = COPIES[ kind ];
 
-	let frames = [], earlier = null, built = 0, repeated = 0, gpuTest = null, testing = null, endTest = null;
+	let frames = [], earlier = null, built = 0, repeated = 0, gpuTest = null, testing = null, isTesting = false, endTest = null; // testing: until testGpu() is done, isTesting: only while it changes something
 	let running = true, broken = null, stopped = 0, last = 0, lastTime = - 1, hidden = false;
 	let inCallback = false, callbackStart = 0, lastBeat = 0, elsewhere = 0; // elsewhere: measured outside the frame function since the last beat
 	let round = 0, askedFor = null, due = 0, beats = 0; // see askNow(): its number, the last frame that began with one, how many looks are due at once, and in a sleepy Firefox how many beats are left before the answer can be trusted
@@ -146,7 +147,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	//                 drawing, mixed, single: see findExtras().
 
 	const begin = ( t ) => ( { t, dt: 0, callback: 0, inside: 0, shader: 0, pipeline: 0, read: 0, readWait: 0, busy: 0, upload: 0, uploadWait: 0, copying: 0, copyWait: 0, still: 0, copy: 0, gpuCopy: 0, pauses: 0, strayPauses: 0, pause: 0, timed: timing > 0 ? 0 : null, untimed: 0, stopped: 0, strayStopped: 0, stops: 0, strayStops: 0, held: 0, heldStops: 0, stood: 0, waited: 0, idle: 0, behind: false, older: 0,
-		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: testing !== null, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false, picture: null } );
+		bytes: 0, builds: 0, fresh: false, creating: openPipelines >= atOnce, draws: 0, orders: 0, sealed: 0, dispatches: 0, vertices: 0, strays: 0, drew: false, drewAt: 0, marked: false, sent: 0, blind: false, building: 0, drawing: 0, mixed: false, single: false, blocked: 0, sending: null, stalled: 0, hidden, test: isTesting, lag: null, end: 0, exact: true, finished: 0, calls: null, old: false, picture: null } );
 
 	// Pipelines that are being built while the page goes on. Firefox and Safari build them one after the other with drawing, so one is enough to
 	// stop the picture. Chrome builds them beside everything else, until all threads are busy with them: measured on a computer with 12 threads, 4 at
@@ -1217,7 +1218,12 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 	};
 
 	const summary = ( { wanted, all, time } ) => summarize( wanted, slow, low, clockStep(), all, time );
-	const report = ( seconds ) => { const r = summary( recorded( seconds ) ); return { ...r, shadersBuilt: built, shadersBuiltTwice: repeated, gpuTest, error: broken, gpu: findGpu(), canvas: sizeOf( r.timeline ) }; };
+	const report = ( seconds ) => {
+
+		const list = recorded( seconds ), r = summary( list ), test = gpuTest === null ? null : adapt( gpuTest, slowPart( list.wanted, r, low ) );
+		return { ...r, shadersBuilt: built, shadersBuiltTwice: repeated, gpuTest: test, error: broken, gpu: findGpu(), canvas: sizeOf( r.timeline ) };
+
+	};
 
 	// The last size of the picture. If nothing was drawn in this part of the recording, the one from before. It is a copy, because Firefox sends an object
 	// that is twice in an answer only once to the command.
@@ -1247,20 +1253,32 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 
 	};
 
-	// The frames of the test are drawn differently on purpose. They are not part of the recording.
+	// The frames of the test are drawn differently on purpose. They are not part of the recording. While it waits for a slow moment, nothing is changed.
 
-	const test = async ( options ) => {
+	const test = async ( { wait = 0, onWait = () => {}, ...options } = {} ) => {
 
 		if ( running === false ) throw new Error( 'WhyLag: this recorder has been stopped.' );
-		frame.test = true;
+		const list = recorded(), part = slowPart( list.wanted, summary( list ), low ), isReady = () => running === false || isAsSlow( lastFrames( frames, part, now() ), part );
+
+		if ( wait > 0 && part.seconds > 0 && isReady() === false ) {
+
+			onWait( true );
+			await until( isReady, 1000 * wait );
+			onWait( false );
+			if ( running === false ) throw new Error( 'WhyLag: this recorder has been stopped.' );
+
+		}
+
+		isTesting = frame.test = true;
 
 		try {
 
-			return gpuTest = await testGpu( { framesSince: ( time ) => frames.filter( ( f ) => f.t >= time ), isOpen: ( time ) => waiting.some( ( entry ) => entry.frame.t < time ), extensions, contextOf, onStop: ( end ) => { endTest = end; }, low }, options );
+			return gpuTest = await testGpu( { framesSince: ( time ) => frames.filter( ( f ) => f.t >= time ), isOpen: ( time ) => waiting.some( ( entry ) => entry.frame.t < time ), extensions, contextOf, onStop: ( end ) => { endTest = end; }, low, part }, options );
 
 		} finally {
 
-			testing = endTest = null; // the frame that has begun already still belongs to the test
+			isTesting = false; // the frame that has begun already still belongs to the test
+			endTest = null;
 
 		}
 
@@ -1286,7 +1304,7 @@ export function diagnose( { slow = 50, low = 20 } = {} ) {
 		report, reset, stop,
 		text: ( seconds ) => describe( report( seconds ) ),
 		frames: ( seconds ) => recorded( seconds ).wanted.map( ( f ) => ( { start: f.t, ms: f.dt, parts: split( f ), drawCalls: f.orders, objects: f.draws, vertices: f.vertices, uploadedBytes: f.bytes, shadersBuilt: f.builds, gpuLagMs: f.exact ? f.lag : null } ) ),
-		testGpu: ( options ) => testing ??= test( options )
+		testGpu: ( options ) => testing ??= test( options ).finally( () => { testing = null; } )
 	};
 
 }

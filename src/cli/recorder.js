@@ -52,8 +52,23 @@ export const SNAPSHOT = `( ( { scope, id } = {} ) => {
 
 export const RESET = 'globalThis.__whylag?.scope.reset()';
 
-/** Finds out in one page what keeps the GPU busy. Gives the result, or the `problem`. */
-export const testGpu = ( id ) => `globalThis.__whylag?.id === ${ id } ? __whylag.scope.testGpu().catch( ( error ) => ( { problem: error.message } ) ) : undefined`;
+/**
+ * Lets one page find out what keeps the GPU busy. If its game is faster now than where the recording was slow, it waits for a slow moment first, at most so
+ * many seconds. Answers at once whether it does.
+ */
+export const startGpuTest = ( id, wait ) => `( ( own ) => {
+	if ( own?.id !== ${ id } ) return;
+	let isWaiting = false, begin;
+	const begins = new Promise( ( resolve ) => { begin = resolve; } ), ends = own.scope.testGpu( { wait: ${ wait }, onWait: ( x ) => { isWaiting = x; if ( x === false ) begin( true ); } } ).catch( ( error ) => ( { problem: error.message } ) );
+	own.gpuTest = { begins: Promise.race( [ begins, ends.then( () => true ) ] ), ends };
+	return isWaiting;
+} )( globalThis.__whylag )`;
+
+/** Answers when the test does not wait any longer. */
+export const gpuTestBegins = ( id ) => `globalThis.__whylag?.id === ${ id } ? __whylag.gpuTest.begins : undefined`;
+
+/** Gives the result when the test is over, or the `problem`. */
+export const gpuTestEnds = ( id ) => `globalThis.__whylag?.id === ${ id } ? __whylag.gpuTest.ends : undefined`;
 
 /** What is wrong with the page that was opened: the status of the server's answer, 404 for example. Nothing if it is all right. Only a page with code can still become a game. */
 export const WRONG_PAGE = `( () => {

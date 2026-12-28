@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import { CAUSES, describe, HINTS, summarize } from '../explain.js';
 import { judge } from '../gpu-test.js';
+import { explainedMs } from '../moments.js';
 import { MISSING, MOST_SECONDS } from '../timeline.js';
 
 /** The code of the recorder. Every word that it can say stands in there. */
@@ -75,8 +76,11 @@ export const inPlainWords = ( report, { headless = false } = {} ) => describe( {
 const EFFECT = '(?:backdrop-filter|filter|mix-blend-mode)', KIND = `(?:\\d+ × )?[\\w:./[\\]#-]{1,150} \\(${ EFFECT }(?:, ${ EFFECT })*\\)`;
 const ELEMENTS = new RegExp( `^${ KIND }(?:, ${ KIND })*(?: and \\d+ more kinds)?$` );
 
-/** The result of testGpu(), judged once more here. Null if it cannot be used. */
-export function gpuTestOf( { measured } ) {
+/**
+ * The result of testGpu(), judged once more here. Null if it cannot be used. `report`: the one that it will stand in. If something was too slow there,
+ * the test must not say that all is well, whatever the page answers.
+ */
+export function gpuTestOf( { measured }, report = { main: null } ) {
 
 	const { gpuMs, effects, covered, stuck, place, ...others } = measured ?? {};
 	const isFit = isLike( MEASURED, others ) && Object.entries( others ).every( ( [ key, x ] ) => key.startsWith( 'limited' ) || key === 'surelyCovered' ? typeof x === 'boolean' : isMaybe( x ) )
@@ -85,7 +89,19 @@ export function gpuTestOf( { measured } ) {
 
 	const elements = ( text ) => typeof text === 'string' && text.length < 600 && ELEMENTS.test( text ) ? text : '';
 	const checked = { ...numbers( measured ), effects: elements( effects ), covered: elements( covered ), stuck: elements( stuck ), place: [ 'worker', 'embedded' ].includes( place ) ? place : null };
+	if ( report.main !== null && ! ( checked.recordedMs > 0 ) ) Object.assign( checked, { recordedMs: explainedMs( report ), slowSeconds: 0 } );
 	return { ...judge( checked ), measured: checked };
+
+}
+
+/**
+ * If the test has met a faster scene: how long to record, so that it begins in the slow part. `slowest` is the slowest part of the recording, its seconds
+ * are counted from 1. The first one has to be over, because the test looks at the last second.
+ */
+export function wayThere( { gpuTest, slowest } ) {
+
+	if ( gpuTest.faster === false || gpuTest.measured.slowSeconds === 0 || slowest === null || slowest.to < slowest.from + 2 ) return '';
+	return ` To test the GPU where the game is slow, use --seconds ${ slowest.from + 1 }: then the recording ends there, if the game does the same again.`;
 
 }
 

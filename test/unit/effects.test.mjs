@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeBrowser } from './fake-browser.mjs';
-import { findEffects, nameEffects, switchOff } from '../../src/effects.js';
+import { findCovered, findEffects, nameEffects, switchOff } from '../../src/effects.js';
 
 const blur = { backdropFilter: 'blur( 10px )' };
 
@@ -30,11 +30,94 @@ test( 'switches them off and on again without changing a style', () => inBrowser
 	const restore = switchOff( findEffects() );
 	assert.deepEqual( both.map( ( e ) => e.hasEffect() ), [ false, false ] );
 	assert.deepEqual( [ both[ 0 ].style, both[ 1 ].pseudo[ '::after' ].backdropFilter ], [ blur, blur.backdropFilter ] );
+	assert.deepEqual( both.map( ( e ) => e.look().visibility ), [ 'visible', 'visible' ] );
 	restore();
 	assert.deepEqual( both.map( ( e ) => e.hasEffect() ), [ true, true ] );
 	assert.deepEqual( both.map( ( e ) => e.animations.length ), [ 0, 0 ] );
 
 } ) );
+
+test( 'hides those that nobody sees, but not the one that has the keyboard', () => inBrowser( {}, ( browser ) => {
+
+	const [ panel, menu ] = [ 'panel', 'menu' ].map( ( names ) => browser.addElement( { names, style: blur } ) ), field = browser.addElement( { tag: 'input', parent: menu } );
+	browser.addElement( { tag: 'canvas' } );
+	document.activeElement = field;
+	const effects = findEffects(), restore = switchOff( effects, findCovered( effects ) );
+	assert.deepEqual( [ panel, menu ].map( ( e ) => [ e.look().visibility, e.hasEffect() ] ), [ [ 'hidden', false ], [ 'visible', false ] ] );
+	restore();
+	assert.deepEqual( [ panel, menu ].map( ( e ) => [ e.look().visibility, e.hasEffect() ] ), [ [ 'visible', true ], [ 'visible', true ] ] );
+
+} ) );
+
+test( 'finds the effects that are under something else', () => {
+
+	const panel = { names: 'panel', style: blur, box: [ 100, 100, 300, 200 ] }, colour = { backgroundColor: 'rgb(17, 34, 51)' };
+
+	/** What it says about the panel, with these elements above it: true (covered for certain), false (probably), or null (no). */
+	const covered = ( above, change = {} ) => {
+
+		let answer;
+		inBrowser( {}, ( browser ) => {
+
+			const element = browser.addElement( { ...panel, ...change } );
+			for ( const x of above ) browser.addElement( typeof x === 'function' ? x( element ) : x );
+			const found = findCovered( findEffects().filter( ( e ) => e.element === element ) );
+			assert.ok( browser.elements.every( ( e ) => e.animations.length === 0 ), 'nothing of the page stays changed' );
+			answer = found.length === 0 ? null : found[ 0 ].isCertain;
+
+		} );
+		return answer;
+
+	};
+
+	assert.equal( covered( [] ), null );
+	assert.equal( covered( [ { style: colour } ] ), true );
+	for ( const tag of [ 'canvas', 'video', 'img', 'iframe' ] ) assert.equal( covered( [ { tag } ] ), false, `${ tag }: a picture can have transparent places` );
+	assert.equal( covered( [ { style: { backgroundImage: 'url("a.png")' } } ] ), false );
+	assert.equal( covered( [ { style: { backgroundColor: 'oklch(0.6 0.2 30)' } } ] ), true );
+
+	// Nothing of these hides the panel
+
+	for ( const style of [ {}, { backgroundColor: 'rgba(17, 34, 51, 0.9)' }, { backgroundColor: 'oklch(0.6 0.2 30 / 0.4)' }, { ...colour, opacity: '0.5' }, { ...colour, mixBlendMode: 'multiply' }, { ...colour, backgroundClip: 'text' } ] ) assert.equal( covered( [ { style } ] ), null, JSON.stringify( style ) );
+	assert.equal( covered( [ { tag: 'canvas', style: { opacity: '0' } } ] ), null );
+	assert.equal( covered( [ { style: colour, isVisible: false } ] ), null );
+	assert.equal( covered( [ ( element ) => ( { style: colour, parent: element, box: panel.box } ) ] ), null, 'its own content' );
+
+	// A mask, a filter or another shape can leave holes. And an element that contains both cannot come between them.
+
+	for ( const style of [ { maskImage: 'url("a.png")' }, { filter: 'blur( 2px )' }, { clipPath: 'circle( 40% )' } ] ) assert.equal( covered( [ { style: { ...colour, ...style } } ] ), false, JSON.stringify( style ) );
+	assert.equal( covered( [ { style: colour, parent: { contains: () => false, parentElement: null, look: () => ( { opacity: '0.5' } ) } } ] ), null );
+
+	// Not all of it, or only by several together
+
+	assert.equal( covered( [ { style: colour, box: [ 0, 0, 390, 720 ] } ] ), null, 'the right edge can be seen' );
+	assert.equal( covered( [ { style: colour, box: [ 0, 0, 250, 720 ] }, { style: colour, box: [ 250, 0, 1030, 720 ] } ] ), false, 'there can be a gap between them' );
+	assert.equal( covered( [ { style: colour, box: [ 0, 0, 1280, 720 ] } ], { box: [ 1000, 600, 5000, 5000 ] } ), true, 'the rest of it is outside of the window' );
+
+	// What ignores the mouse is not in the browser's list, and neither is anything under a dialog
+
+	assert.equal( covered( [ { style: { ...colour, pointerEvents: 'none' } } ] ), true );
+	assert.equal( covered( [ { style: colour } ], { style: { ...blur, pointerEvents: 'none' } } ), true );
+	assert.equal( covered( [ { style: colour } ], { isInert: true } ), null, 'nobody knows' );
+
+	// A filter also changes what sticks out of the element
+
+	assert.equal( covered( [ { style: colour } ], { style: { filter: 'drop-shadow( 0 0 9px red )' } } ), false );
+	assert.equal( covered( [ { style: colour } ], { style: {}, pseudo: { '::before': { ...blur, content: '""' } } } ), false, 'it can lie elsewhere' );
+
+	inBrowser( {}, ( browser ) => {
+
+		const inside = [ browser.addElement( { names: 'inside', style: blur } ) ];
+		browser.elements.pop();
+		browser.addElement( { tag: 'my-part', inside } );
+		browser.addElement( { style: colour } );
+		browser.addElement( { names: 'top', style: blur } );
+		assert.deepEqual( findCovered( findEffects() ).map( ( e ) => e.name ), [ 'div.inside (backdrop-filter)' ] );
+
+	} );
+	inBrowser( { worker: true }, () => assert.deepEqual( findCovered( findEffects() ), [] ) );
+
+} );
 
 test( 'names the three largest kinds, with nothing in the names that a class cannot contain', () => inBrowser( {}, ( browser ) => {
 

@@ -302,6 +302,47 @@ test( 'finds the HTML effects of the page by switching them off, also if no fenc
 
 } );
 
+test( 'says which effects nobody can see', async () => {
+
+	const panel = { ...glass, box: [ 100, 100, 300, 200 ] }, cover = { style: { backgroundColor: 'rgb(1, 2, 3)' } }, film = { tag: 'canvas' }, all = 'div.glass (backdrop-filter)';
+
+	for ( const [ elements, words ] of [
+		[ [ { ...panel, ms: 40 }, cover ], ` They are covered by other elements, so nobody sees them. Hide them with visibility: hidden while they are covered: ${ all }.` ],
+		[ [ { ...panel, ms: 40 }, film ], ` They are probably covered by other elements, so nobody sees them. Hide them with visibility: hidden while they are covered: ${ all }.` ],
+		[ [ { ...panel, ms: 20 }, film, { ...glass, names: 'hud', ms: 20 } ], ` Remove them, or make them much smaller: div.hud (backdrop-filter), ${ all }. Some are probably covered by other elements, so nobody sees them. Hide these with visibility: hidden while they are covered: ${ all }.` ]
+	] ) {
+
+		const r = await run( { ...light, elements } );
+		assert.equal( r.main, 'effects' );
+		assert.ok( r.text.includes( `again for every new picture of the game.${ words }` ), r.text );
+		assert.deepEqual( judge( JSON.parse( JSON.stringify( r.measured ) ) ).text, r.text );
+		scope.stop();
+		browser.close();
+
+	}
+
+	// Without the blur, the panel itself still has to be drawn. So the test does what the text recommends: it hides those that nobody sees, and no others.
+
+	const own = { ...light, elements: [ { ...panel, ms: 10, own: 20 }, film ] }, hidden = await run( own );
+	assert.equal( hidden.main, 'effects', hidden.text );
+	near( hidden.withoutEffectsMs, 10, 0.5, 'without the covered panel' );
+	assert.equal( browser.elements[ 0 ].look().visibility, 'visible', 'it is there again' );
+	scope.stop();
+	browser.close();
+
+	const seen = await run( { ...own, elements: [ own.elements[ 0 ] ] } );
+	near( seen.withoutEffectsMs, 27, 2, 'an effect that can be seen stays, only without the blur' );
+	scope.stop();
+	browser.close();
+
+	// Also if something else costs more
+
+	const pixels = await run( { draws: 10, vertices: 300, cost: { pixels: 3 }, elements: [ panel, film ] } );
+	assert.equal( pixels.main, 'pixels' );
+	assert.ok( pixels.text.endsWith( ` The HTML effects of the page cost 10 ms as well. They are probably covered by other elements, so nobody sees them. Hide them with visibility: hidden while they are covered: ${ all }.` ), pixels.text );
+
+} );
+
 test( 'names the effects that cannot be switched off', async () => {
 
 	const r = await run( { ...light, elements: [ { ...glass, names: 'hud', isImportant: true, ms: 40 }, { ...glass, ms: 1 } ] } );

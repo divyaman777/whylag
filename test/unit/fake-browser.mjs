@@ -165,33 +165,40 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 
 	// Browser functions
 
-	const page = Object.assign( new EventTarget(), { visibilityState: 'visible', documentElement: {}, querySelectorAll: () => b.elements } );
+	const page = Object.assign( new EventTarget(), { visibilityState: 'visible', documentElement: {}, querySelectorAll: () => b.elements,
+
+		// What lies at a point, the uppermost first: later elements lie on earlier ones. Browsers leave out what ignores the mouse and what is under an open dialog.
+
+		elementsFromPoint: ( x, y ) => b.elements.filter( ( e ) => e.isVisible && e.isInert === false && e.look().pointerEvents !== 'none' && x >= e.box[ 0 ] && x < e.box[ 0 ] + e.box[ 2 ] && y >= e.box[ 1 ] && y < e.box[ 1 ] + e.box[ 3 ] ).reverse() } );
 	b.show = ( visible ) => { page.visibilityState = visible ? 'visible' : 'hidden'; page.dispatchEvent( new Event( 'visibilitychange' ) ); };
 
 	// An HTML element over the game. If it has an effect such as backdrop-filter, the browser draws it again for every new picture. That takes `ms`, and the
-	// fences of the game see it (`isSeen`) or not. `isBusy`: the element itself changes in every frame, also if the game does not draw.
+	// fences of the game see it (`isSeen`) or not. `own`: how long it takes to draw the element itself, until it is hidden. `isBusy`: the element itself changes in every frame, also if the game does not draw.
 	// `isImportant`: its styles win over animations.
 
-	const plain = { content: 'normal', backdropFilter: 'none', filter: 'none', mixBlendMode: 'normal' };
+	const plain = { content: 'normal', backdropFilter: 'none', filter: 'none', mixBlendMode: 'normal', opacity: '1', pointerEvents: 'auto', backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', backgroundClip: 'border-box', clipPath: 'none', maskImage: 'none', visibility: 'visible' };
 
 	class Element {
 
-		constructor( { tag = 'div', id = '', names = '', style = {}, pseudo = {}, box = [ 0, 0, 1280, 720 ], isVisible = true, ms = 0, isSeen = true, isBusy = false, isImportant = false, inside = null } ) {
+		constructor( { tag = 'div', id = '', names = '', style = {}, pseudo = {}, box = [ 0, 0, 1280, 720 ], isVisible = true, ms = 0, own = 0, isSeen = true, isBusy = false, isImportant = false, inside = null, parent = null, isInert = false } ) {
 
-			Object.assign( this, { localName: tag, id, names, style, pseudo, box, isVisible, ms, isSeen, isBusy, isImportant, animations: [], shadowRoot: inside && { querySelectorAll: () => inside } } );
+			Object.assign( this, { localName: tag, id, names, style, pseudo, box, isVisible, ms, own, isSeen, isBusy, isImportant, animations: [], shadowRoot: inside && { querySelectorAll: () => inside, host: this }, parentElement: parent, isInert, root: page } );
+			for ( const e of inside ?? [] ) e.root = this.shadowRoot;
 
 		}
 
 		getAttribute( name ) { return name === 'class' ? this.names || null : null; }
 		getBoundingClientRect() { const [ left, top, width, height ] = this.box; return { left, top, right: left + width, bottom: top + height }; }
 		checkVisibility() { return this.isVisible; }
+		getRootNode() { return this.root; }
+		contains( other ) { for ( let e = other; e; e = e.parentElement ) if ( e === this ) return true; return false; }
 		animate( [ frame ], { pseudoElement = null } ) { const animation = { frame, pseudoElement, isPaused: false, pause() { this.isPaused = true; }, cancel: () => { this.animations = this.animations.filter( ( a ) => a !== animation ); } }; this.animations.push( animation ); return animation; }
 		look( pseudo = null ) { return { ...plain, ...( pseudo === null ? this.style : this.pseudo[ pseudo ] ), ...( this.isImportant ? null : this.animations.filter( ( a ) => a.isPaused && a.pseudoElement === pseudo ).at( - 1 )?.frame ) }; }
 		hasEffect() { return [ null, '::before', '::after' ].some( ( pseudo ) => [ 'backdropFilter', 'filter', 'mixBlendMode' ].some( ( key ) => this.look( pseudo )[ key ] !== plain[ key ] ) ); }
 
 	}
 
-	const effects = ( isSeen ) => b.elements.filter( ( e ) => e.isSeen === isSeen && e.hasEffect() ).reduce( ( sum, e ) => sum + e.ms, b.cost[ isSeen ? 'page' : 'hidden' ] ); // milliseconds
+	const effects = ( isSeen ) => b.elements.filter( ( e ) => e.isSeen === isSeen ).reduce( ( sum, e ) => sum + ( e.hasEffect() ? e.ms : 0 ) + ( e.look().visibility === 'hidden' ? 0 : e.own ), b.cost[ isSeen ? 'page' : 'hidden' ] ); // milliseconds
 	b.addElement = ( options ) => { const element = new Element( options ); b.elements.push( element ); return element; };
 
 	class Context {

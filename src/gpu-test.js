@@ -11,7 +11,7 @@
 
 import { createPatches, nativeOf } from './patches.js';
 import { GL_DRAWS, GL_MULTI_DRAWS } from './draw-calls.js';
-import { findEffects, nameEffects, switchOff } from './effects.js';
+import { findCovered, findEffects, nameEffects, switchOff } from './effects.js';
 import { findStops, savings, split } from './explain.js';
 import { holdLoops } from './pace.js';
 
@@ -52,7 +52,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	const feedback = new WeakSet(); // contexts that record vertices. They must get all of them, or the game goes on with wrong data.
 	const natives = [ root.WebGLRenderingContext, root.WebGL2RenderingContext ].map( ( type ) => type && { type, ...Object.fromEntries( [ 'enable', 'disable', 'scissor', 'isEnabled', 'getParameter' ].map( ( name ) => [ name, type.prototype[ name ] ] ) ) } );
 	let step = 'normal', stopped = false, over = false, hasDrawn = false, kept = 0, recorded = 0; // recorded: draw calls per frame that record vertices and had to stay
-	const effects = findEffects(), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
+	const effects = findEffects(), covered = findCovered( effects ), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
 	let hasWished = false, stuck = '', held = 0; // stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame
 
 	// Only one pixel may be drawn: the first one of the place that the game draws itself. A pixel outside of it would stay wrong after the test. What the
@@ -224,7 +224,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 
 		step = name === 'noEffects' ? 'normal' : name;
 		if ( step === 'normal' ) undo();
-		const restore = name === 'noEffects' ? switchOff( effects ) : null;
+		const restore = name === 'noEffects' ? switchOff( effects, covered ) : null;
 		if ( restore !== null ) stuck = nameEffects( findEffects() );
 		const changed = performance.now(), drawn = ( since ) => name === 'noPicture' ? wishes.filter( ( f ) => f.t >= since ) : framesSince( since ).filter( ( f ) => f.drew );
 
@@ -322,7 +322,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 			gpuMs: known ? [ ...three, steps.noDraws ].map( ( lists ) => lists.length > 0 ? average( lists.map( ( list ) => gpuTime( list ) ) ) : 0 ) : null, gpuMostMs: known ? average( steps.normal.map( ( list ) => gpuTime( list, most ) ) ) : null, gpuLeastMs: known ? average( ( steps.noDraws.length > 0 ? steps.noDraws : steps.oneTriangle ).map( ( list ) => gpuTime( list, least ) ) ) : null, withoutGpuMs: known ? average( last.map( without ) ) : null, pageMs: steps.noPicture.length > 0 ? average( working ) : null,
 			limited: known && stillMatters( steps.oneTriangle ), limitedWithoutDraws: known && isLimit( steps.noDraws.flat() ), limitedWithoutPicture: held > 0.5,
 			gpuShare: known ? 1 - average( normal.map( without ) ) / average( normal.map( ( f ) => f.dt ) ) : waits( normal ), idleShare: free( normal ), idleAfter: free( last ),
-			chance: doubt( Object.values( steps ).filter( ( lists ) => lists.length >= steps.normal.length ).map( ( lists ) => lists.map( pace ) ) ), gpuChance: known ? doubt( three.map( ( lists ) => lists.map( ( list ) => gpuTime( list ) ) ) ) : 0, low, recorded, effects: nameEffects( effects ), stuck, place: root.document === undefined ? 'worker' : root.parent !== undefined && root.parent !== root ? 'embedded' : null,
+			chance: doubt( Object.values( steps ).filter( ( lists ) => lists.length >= steps.normal.length ).map( ( lists ) => lists.map( pace ) ) ), gpuChance: known ? doubt( three.map( ( lists ) => lists.map( ( list ) => gpuTime( list ) ) ) ) : 0, low, recorded, effects: nameEffects( effects ), covered: nameEffects( covered ), surelyCovered: covered.length > 0 && covered.every( ( e ) => e.isCertain ), stuck, place: root.document === undefined ? 'worker' : root.parent !== undefined && root.parent !== root ? 'embedded' : null,
 			...Object.fromEntries( [ 'draws', 'sealed', 'dispatches', 'vertices', 'bytes' ].map( ( name ) => [ name, usually( name ) ] ) )
 		};
 
@@ -385,10 +385,10 @@ export function doubt( steps ) {
  * busy, `idleAfter`: the same with one triangle. `chance`: a smaller gain may be chance, see doubt(). Then `unclear` is true, and `main` is null.
  * `gpuChance`: the same for gains that are calculated from `gpuMs`.
  *
- * `effects`: the names of the HTML effects, `stuck`: of those that cannot be switched off, `place`: 'worker' or 'embedded' if this test does not
+ * `effects`: the names of the HTML effects, `covered`: of those that nobody sees, probably or `surelyCovered`, `stuck`: of those that cannot be switched off, `place`: 'worker' or 'embedded' if this test does not
  * see all of the page.
  */
-export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, withoutPictureMs = null, gpuMs, gpuMostMs = gpuMs?.[ 0 ], gpuLeastMs = gpuMs?.[ withoutDrawsMs === null ? 2 : 3 ], withoutGpuMs, pageMs = withoutPictureMs, limited, limitedWithoutDraws = true, limitedWithoutPicture = true, gpuShare = 1, idleShare = 0, idleAfter = 0, chance = 0, gpuChance = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0, effects = '', stuck = '', place = null } ) {
+export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneTriangleMs, withoutDrawsMs = null, withoutPictureMs = null, gpuMs, gpuMostMs = gpuMs?.[ 0 ], gpuLeastMs = gpuMs?.[ withoutDrawsMs === null ? 2 : 3 ], withoutGpuMs, pageMs = withoutPictureMs, limited, limitedWithoutDraws = true, limitedWithoutPicture = true, gpuShare = 1, idleShare = 0, idleAfter = 0, chance = 0, gpuChance = 0, low = 0, draws, vertices, bytes, sealed = 0, dispatches = 0, recorded = 0, effects = '', covered = '', surelyCovered = false, stuck = '', place = null } ) {
 
 	const count = ( n ) => Math.round( n ).toLocaleString( 'en-US' ), ms = ( n ) => n < 10 ? n.toFixed( 1 ) : n.toFixed( 0 ), percent = ( part ) => `${ Math.round( 100 * part ) }%`, share = ( part ) => part === null ? null : frameMs > 0 ? part / frameMs : 0;
 
@@ -443,8 +443,9 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 		: place === 'worker' ? 'A worker cannot see the HTML effects of the page, such as backdrop-filter, so look for them first. '
 			: place === 'embedded' ? 'This test cannot see the HTML effects of the page around the game, such as backdrop-filter, so look for them first. ' : '';
 	const still = `Even ${ withoutDrawsMs === null ? 'with one triangle per draw call' : `without ${ recorded > 0.5 ? 'the other draw calls' : 'any draw call' }` }, a picture takes ${ ms( withoutDrawsMs ?? oneTriangleMs ) } ms`;
+	const hiding = covered === '' ? '' : ` ${ covered === effects ? 'They' : 'Some' } are ${ surelyCovered ? '' : 'probably ' }covered by other elements, so nobody sees them. Hide ${ covered === effects ? 'them' : 'these' } with visibility: hidden while they are covered: ${ covered }.`;
 	const advice = {
-		effects: `The HTML effects of the page cost the most: without them, a picture takes ${ ms( withoutEffectsMs ?? 0 ) } ms. The browser has to draw them again for every new picture of the game. Remove them, or make them much smaller: ${ effects }.`,
+		effects: `The HTML effects of the page cost the most: without them, a picture takes ${ ms( withoutEffectsMs ?? 0 ) } ms. The browser has to draw them again for every new picture of the game.${ covered !== '' && covered === effects ? '' : ` Remove them, or make them much smaller: ${ effects }.` }${ hiding }`,
 		pixels: 'The pixels cost the most: lower the render scale, switch off multisampling, or make full-screen effects, shadows and transparent layers cheaper.',
 		geometry: `The geometry costs the most, ${ count( vertices ) } vertices per frame: use simpler models (levels of detail) and do not draw what nobody sees.`,
 		commands: `Fewer pixels or simpler models would hardly help. What is left: ${ others.join( ' and ' ) } per frame. ${ dispatches > 0 && other === null ? 'Make the compute shaders cheaper, merge' : 'Merge' } objects that share a material, or use instancing.`,
@@ -463,7 +464,7 @@ export function judge( { frameMs, withoutEffectsMs = null, withoutPixelsMs, oneT
 
 	// What is the limit when that has been solved?
 
-	const next = main === null || main === 'effects' || main === 'compositing' ? '' : share( html ) >= NOTICEABLE ? ` The HTML effects of the page cost ${ ms( html ) } ms as well: ${ effects }.`
+	const next = main === null || main === 'effects' || main === 'compositing' ? '' : share( html ) >= NOTICEABLE ? ` The HTML effects of the page cost ${ ms( html ) } ms as well${ covered !== '' && covered === effects ? '.' : `: ${ effects }.` }${ hiding }`
 		: gpuMs !== null && limited === false && oneTriangleMs > 20 ? ` After that, something other than the GPU is the limit, at ${ ms( oneTriangleMs ) } ms${ idleAfter >= NOTICEABLE ? `, and for at least ${ percent( idleAfter ) } of that time neither the page nor the GPU has anything to do for the game. ${ reason }` : '.' }` : '';
 	const text = `GPU test: a picture takes ${ ms( frameMs ) } ms, ${ withoutEffectsMs === null ? '' : `${ ms( withoutEffectsMs ) } ms without HTML effects, ` }${ ms( withoutPixelsMs ) } ms without pixels, and ${ ms( oneTriangleMs ) } ms with only one triangle per draw call. ${ main === null ? nothing : advice[ main ] }${ next }`;
 

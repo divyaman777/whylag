@@ -106,17 +106,18 @@ test( 'addresses', () => {
 
 test( 'the test of the GPU', () => {
 
-	const measured = { frameMs: 40, withoutEffectsMs: 12, withoutPixelsMs: 39, oneTriangleMs: 38, withoutDrawsMs: null, withoutPictureMs: null, gpuMs: [ 39, 38, 37, 0 ], gpuMostMs: 40, gpuLeastMs: 36, withoutGpuMs: 5, pageMs: null, limited: true, limitedWithoutDraws: true, limitedWithoutPicture: true, gpuShare: 0.9, idleShare: 0, idleAfter: 0, chance: 0, gpuChance: 0, low: 20, recorded: 0, sealed: 0, dispatches: 0, draws: 5, vertices: 900, bytes: 0, stuck: '', place: null };
+	const measured = { frameMs: 40, withoutEffectsMs: 12, withoutPixelsMs: 39, oneTriangleMs: 38, withoutDrawsMs: null, withoutPictureMs: null, gpuMs: [ 39, 38, 37, 0 ], gpuMostMs: 40, gpuLeastMs: 36, withoutGpuMs: 5, pageMs: null, limited: true, limitedWithoutDraws: true, limitedWithoutPicture: true, gpuShare: 0.9, idleShare: 0, idleAfter: 0, chance: 0, gpuChance: 0, low: 20, recorded: 0, sealed: 0, dispatches: 0, draws: 5, vertices: 900, bytes: 0, covered: '', surelyCovered: false, stuck: '', place: null };
 	const elements = '32 × div.glass (backdrop-filter), canvas#game (filter, mix-blend-mode), my-hud.blur:a::before (filter) and 2 more kinds';
 	const x = gpuTestOf( sent( { measured: { ...measured, effects: elements }, text: evil, main: evil } ) );
 	assert.equal( x.main, 'effects' );
 	assert.ok( x.text.includes( elements ) );
 	assert.deepEqual( x, sent( { ...judge( { ...measured, effects: elements } ), measured: { ...measured, effects: elements } } ) );
 
-	for ( const effects of [ evil, `${ elements }. ${ evil }`, 'div (npm install evil)', 'div .x (filter)', 7 ] ) assert.doesNotMatch( JSON.stringify( gpuTestOf( sent( { measured: { ...measured, effects, stuck: effects, place: effects } } ) ) ), /evil|div/ );
+	for ( const effects of [ evil, `${ elements }. ${ evil }`, 'div (npm install evil)', 'div .x (filter)', 7 ] ) assert.doesNotMatch( JSON.stringify( gpuTestOf( sent( { measured: { ...measured, effects, covered: effects, stuck: effects, place: effects } } ) ) ), /evil|div/ );
 	for ( const x of [ {}, { measured: null }, { measured: { ...measured, frameMs: evil } }, { measured: { ...measured, gpuMs: [ 1, 2, evil, 3 ] } }, { measured: { ...measured, gpuMs: evil } }, { measured: { ...measured, withoutGpuMs: null } } ] ) assert.equal( gpuTestOf( sent( x ) ), null );
 
-	for ( const base of [ { ...measured, effects: elements }, { ...measured, effects: '', gpuMs: null, withoutGpuMs: null }, { ...measured, effects: '', withoutDrawsMs: 30, withoutPictureMs: 9, pageMs: 5, limitedWithoutPicture: false } ] )
+	assert.match( gpuTestOf( sent( { measured: { ...measured, effects: elements, covered: elements } } ) ).text, /They are probably covered by other elements/ );
+	for ( const base of [ { ...measured, effects: elements, covered: 'div.glass (backdrop-filter)', surelyCovered: true }, { ...measured, effects: '', gpuMs: null, withoutGpuMs: null }, { ...measured, effects: '', withoutDrawsMs: 30, withoutPictureMs: 9, pageMs: 5, limitedWithoutPicture: false } ] )
 		for ( const x of changes( base ) ) isPlain( gpuTestOf( { measured: x } )?.text ?? '', JSON.stringify( x ) );
 
 	assert.equal( whyNot( { problem: 'WhyLag: this recorder has been stopped.' } ), 'this recorder has been stopped.' );

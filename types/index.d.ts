@@ -135,7 +135,10 @@ export interface Frame {
 export interface GpuTest {
 	/** How long one picture takes if everything is drawn as usual, in milliseconds. */
 	frameMs: number;
-	/** The same without the HTML effects of the page, for example `backdrop-filter`. `null`: the page has none. */
+	/**
+	 * The same without the HTML effects of the page, for example `backdrop-filter`. Elements that something else covers are hidden completely for this.
+	 * `null`: the page has no effects.
+	 */
 	withoutEffectsMs: number | null;
 	/** The same with almost no pixels. */
 	withoutPixelsMs: number;
@@ -151,7 +154,7 @@ export interface GpuTest {
 	/**
 	 * What costs the most:
 	 *
-	 * - `effects`: HTML effects of the page, `text` names the elements
+	 * - `effects`: HTML effects of the page, `text` names the elements and says if nobody can see them
 	 * - `pixels`: all that is done for each pixel
 	 * - `geometry`: the vertices
 	 * - `commands`: the draw calls themselves, whatever they draw

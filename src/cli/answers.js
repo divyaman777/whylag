@@ -68,13 +68,13 @@ const ELEMENTS = new RegExp( `^${ KIND }(?:, ${ KIND })*(?: and \\d+ more kinds)
 /** The result of testGpu(), judged once more here. Null if it cannot be used. */
 export function gpuTestOf( { measured } ) {
 
-	const { gpuMs, effects, stuck, place, ...others } = measured ?? {};
-	const isFit = isLike( MEASURED, others ) && Object.entries( others ).every( ( [ key, x ] ) => key.startsWith( 'limited' ) ? typeof x === 'boolean' : isMaybe( x ) )
+	const { gpuMs, effects, covered, stuck, place, ...others } = measured ?? {};
+	const isFit = isLike( MEASURED, others ) && Object.entries( others ).every( ( [ key, x ] ) => key.startsWith( 'limited' ) || key === 'surelyCovered' ? typeof x === 'boolean' : isMaybe( x ) )
 		&& ( gpuMs === null || ( Array.isArray( gpuMs ) && [ ...gpuMs, others.withoutGpuMs ].every( Number.isFinite ) && gpuMs.length === 4 ) );
 	if ( isFit === false ) return null;
 
 	const elements = ( text ) => typeof text === 'string' && text.length < 600 && ELEMENTS.test( text ) ? text : '';
-	const checked = { ...numbers( measured ), effects: elements( effects ), stuck: elements( stuck ), place: [ 'worker', 'embedded' ].includes( place ) ? place : null };
+	const checked = { ...numbers( measured ), effects: elements( effects ), covered: elements( covered ), stuck: elements( stuck ), place: [ 'worker', 'embedded' ].includes( place ) ? place : null };
 	return { ...judge( checked ), measured: checked };
 
 }

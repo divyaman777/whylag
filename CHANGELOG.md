@@ -8,6 +8,8 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 
 ### Added
 
+- **`--click "Start"`** presses the button or link with this text before the recording, with a real mouse click, also inside frames. It can be repeated for menus.
+- **The answer says so if nobody clicked or pressed a key,** because the recording can then show only a waiting screen. It names the buttons that can be seen.
 - **`whylag compare before.json after.json`** shows whether a change helped: the middle value and the range of each side, and the main cause before and after. It says "better" or "worse" only if the ranges do not touch and there are enough runs. Otherwise it says "no clear difference" or "too few runs to tell". It warns if the browser, the graphics chip, the picture size or the length is not the same.
 - **`--runs 3`** repeats the whole recording, each time with an empty profile, and prints the middle values and the ranges.
 - **`testGpu()` says if nobody can see an HTML effect,** because a film or another element lies on top, and recommends `visibility: hidden`. It says "probably" if the cover is a picture. Then it looks at a small copy of this picture first: if one can see through it, the effect does not count as covered. During the test, covered elements are hidden completely, because their blur is only a part of what they cost.
@@ -16,6 +18,7 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 
 - `npx whylag` and `npm install whylag` replace the long commands that fetched it from GitHub. Git is not needed any more.
 - With `--json`, every entry has `run`, the number of the recording.
+- `--help` lists `--browser-flag`.
 - `dist/whylag.js` names its version and its license in the first line.
 - `SECURITY.md` says plainly that you cannot count on the browser's warning about dangerous pages.
 

@@ -29,8 +29,10 @@ npx whylag https://example.com/game --skip 10 --seconds 30
 |---|---|
 | `--skip 10` | Leaves out the first 10 seconds, the loading screen for example |
 | `--seconds 30` | Records for 30 seconds. Ctrl+C ends it early and still prints the answer |
+| `--click "Start"` | Waits for the button or link with this text and clicks it before the recording, so the page may also play sound. Repeat it for menus. `--skip` counts from the last click |
 | `--runs 3` | Does all of this three times, each time with an empty profile, and gives the middle values |
 | `--browser firefox` | `chrome`, `edge`, `chromium`, `firefox`, or the path of one |
+| `--browser-flag=--mute-audio` | A switch for the browser itself. Can be repeated |
 | `--json` | Prints all numbers, for scripts and AI coding tools |
 
 It needs Node.js 22 or later.

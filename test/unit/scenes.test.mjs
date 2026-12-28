@@ -358,6 +358,24 @@ test( 'the wait after a stall belongs to the stall, also what is made good for a
 
 } );
 
+// Recorded in Firefox too: every picture takes 21 ms, and a question only makes its own frame 11 ms longer. But then nothing is left to draw. So two
+// pictures are let through at once here as well, and the third one waits for all of them. Without the question, none of these frames would be slow.
+
+test( 'a short question is the reason for the long wait after it', () => {
+
+	const question = frame( { dt: 32, callback: 32, inside: 32, read: 32, readWait: 4.5, busy: 4.5 } ), usual = Array.from( { length: 15 }, () => waits( 21 ) );
+	const game = ( first, after ) => summarize( [].concat( ...Array.from( { length: 8 }, () => [ ...usual, first, ...after.map( waits ) ] ) ), 50, 20 ), share = ( r, cause ) => r.causes.find( ( c ) => c.cause === cause )?.share ?? 0;
+	const r = game( question, [ 3, 5, 63 ] );
+	assert.equal( r.main, 'read' );
+	near( share( r, 'read' ), ( 18 + 16 ) / 63, 0.01, 'the question' );
+	near( share( r, 'gpu' ), ( 63 - 18 - 16 ) / 63, 0.01, 'the GPU' );
+
+	// If the page has not been faster before, or if it has not asked, the picture was heavy itself.
+
+	for ( const [ first, after ] of [ [ question, [ 21, 21, 63 ] ], [ waits( 32 ), [ 3, 5, 63 ] ] ] ) { const r = game( first, after ); assert.equal( r.main, 'gpu' ); near( share( r, 'gpu' ), 1, 0.01, 'the GPU' ); }
+
+} );
+
 // Every picture takes 20 ms, and the page always sends the next one just before it hears that the last but one is finished. One frame also sends much
 // data, which costs 20 ms on the other side.
 
@@ -419,8 +437,8 @@ test( 'a pause between draw calls was the browser only if one of about the same 
 	// In some frames every call was timed: [ length of the pause, how much of it was inside of calls, or null if nothing was timed, more ]
 
 	const make = ( ...list ) => list.map( ( [ pause, inside, more ], i ) => frame( { t: 100 * i, dt: 100, callback: 90, pause, pauses: pause, orders: 9, timed: inside === null ? null : 50, stopped: inside ?? 0, busy: 90, behind: true, ...more } ) );
-	const stops = ( ...list ) => { const frames = make( ...list ); findStops( frames ); return frames.map( ( f ) => f.stops ); };
-	assert.deepEqual( stops( [ 30, null ], [ 28, 28 ], [ 60, null ], [ 64, 16 ], [ 45, null ], [ 10, null ], [ 0, 0 ] ), [ 30, 28, 15, 16, 0, 0, 0 ] ); // waiting, a quarter of it, and two that nobody knows
+	const stops = ( ...list ) => { const frames = make( ...list ); findStops( frames ); return frames.map( ( f ) => Number( f.stops.toFixed( 9 ) ) ); };
+	assert.deepEqual( stops( [ 30, null ], [ 28, 28 ], [ 60, null ], [ 64, 16 ], [ 45, null ], [ 10, null ], [ 0, 0 ] ), [ 30, 28, 12, 16, 0, 0, 0 ] ); // waiting, what is left of it without 48 ms of work, and two that nobody knows
 	assert.deepEqual( stops( [ 30, 30 ], [ 30, null ], [ 30, null ], [ 30, 0 ] ), [ 30, 30, 0, 0 ] ); // the nearest one counts
 	assert.deepEqual( stops( [ 0, 25 ], [ 30, null ] ), [ 25, 0 ] ); // before the first draw call
 	assert.deepEqual( stops( [ 30, null ], [ 45, null ] ), [ 0, 0 ] ); // nothing is proven
@@ -434,6 +452,11 @@ test( 'a pause between draw calls was the browser only if one of about the same 
 	assert.deepEqual( stops( [ 29, 0, many ], [ 42, null, { older: 2 } ] ), [ 0, 0 ] ); // it was work
 	assert.deepEqual( stops( [ 29, 29, many ], [ 64, 32, many ], [ 42, null ] ), [ 29, 32, 0 ] ); // they do not agree
 	assert.deepEqual( stops( [ 29, 29, { timed: 5000 } ], [ 42, null ] ), [ 29, 0 ] ); // timing some thousand calls changes nothing, so this is another kind of pause
+
+	// Measured: 45 ms of JavaScript between the draw calls, and stops of 5 ms. In the second timed frame they were 27 ms long, because the timing itself took 26 ms.
+
+	const stop = stops( [ 45, 0, many ], [ 45, 27.2, { ...many, pauses: 72.2 } ], [ 45, null, { pauses: 49.6 } ] )[ 2 ];
+	near( stop, 4.6, 0.01, 'the stop' );
 
 	// Frames from before the time that the report is about
 

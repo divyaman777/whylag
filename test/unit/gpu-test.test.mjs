@@ -609,7 +609,7 @@ const steps = async ( frame, options ) => {
 
 test( 'WebGL: one pixel, then one triangle and one copy per draw call, then everything as before', async () => {
 
-	const whole = ( list, box ) => list.map( ( [ vertices, copies ] ) => JSON.stringify( [ 'draw', vertices, copies, box ] ) ), pixel = [ 0, 0, 1, 1 ];
+	const whole = ( list, box ) => list.map( ( [ vertices, copies ] ) => JSON.stringify( [ 'draw', vertices, copies, box ] ) );
 	const draws = {
 		drawArrays: [ [ 4, 0, 300 ], [ 300, 1 ], [ 3, 1 ] ],
 		drawElements: [ [ 1, 2, 0, 0 ], [ 2, 1 ], [ 2, 1 ] ], // a line stays a line
@@ -619,7 +619,7 @@ test( 'WebGL: one pixel, then one triangle and one copy per draw call, then ever
 
 	for ( const [ name, [ args, full, short ] ] of Object.entries( draws ) ) for ( const own of [ null, [ 5, 6, 70, 80 ] ] ) {
 
-		const given = [ ...args ];
+		const given = [ ...args ], pixel = own === null ? [ 0, 0, 1, 1 ] : [ 5, 6, 1, 1 ]; // where the game draws itself: any other pixel would stay wrong afterwards
 		const { during, after } = await steps( ( i, gl ) => { if ( own !== null ) { gl.enable( gl.SCISSOR_TEST ); gl.scissor( ...own ); } gl[ name ]( ...args ); if ( own !== null ) gl.disable( gl.SCISSOR_TEST ); } );
 		assert.deepEqual( during.sort(), [ ...whole( [ full ], own ), ...whole( [ full ], pixel ), ...whole( [ short ], pixel ) ].filter( ( x, i, all ) => all.indexOf( x ) === i ).sort(), name );
 		assert.deepEqual( after, whole( [ full ], own ), name );
@@ -631,6 +631,35 @@ test( 'WebGL: one pixel, then one triangle and one copy per draw call, then ever
 		browser.close();
 
 	}
+
+} );
+
+test( 'WebGL: the one pixel follows the game to every place that it draws, and a wrong place is reported as usual', async () => {
+
+	const places = [ [ 5, 6, 70, 80 ], [ 100, 200, 30, 0 ], [ - 4, 7, 20, 20 ] ], codes = new Set(), boxes = new Set();
+
+	const { during, after } = await steps( ( i, gl ) => {
+
+		gl.enable( gl.SCISSOR_TEST );
+		for ( const place of places ) { gl.scissor( ...place ); gl.drawArrays( 4, 0, 3 ); }
+		gl.disable( gl.SCISSOR_TEST );
+		gl.drawArrays( 4, 0, 3 );
+		gl.enable( gl.SCISSOR_TEST );
+		gl.scissor( 1.7, '2', 30, 40 );
+		gl.scissor( 9, 9, - 1, 40 );
+		codes.add( gl.error );
+		gl.error = 0;
+		boxes.add( [ ...gl.getParameter( gl.SCISSOR_BOX ) ].map( Math.trunc ).join() );
+		gl.drawArrays( 4, 0, 3 );
+
+	} );
+
+	const drawn = ( list ) => list.map( ( box ) => JSON.stringify( [ 'draw', 3, 1, box ] ) ), normal = drawn( [ ...places, null, [ 1.7, '2', 30, 40 ] ] );
+	assert.deepEqual( during.sort(), [ ...normal, ...drawn( [ [ 5, 6, 1, 1 ], [ 100, 200, 1, 0 ], [ - 4, 7, 1, 1 ], [ 0, 0, 1, 1 ], [ 1, 2, 1, 1 ] ] ) ].sort() );
+	assert.deepEqual( after.filter( ( call ) => call.includes( 'draw' ) ).sort(), normal.sort() );
+	assert.deepEqual( [ ...codes ], [ 0x0501 ] );
+	assert.deepEqual( [ ...boxes ], [ '1,2,30,40' ] );
+	assert.deepEqual( browser.errors, [] );
 
 } );
 
@@ -694,9 +723,11 @@ test( 'WebGPU: the same, and finds pixels and geometry', async () => {
 
 	};
 
-	const all = ( list, box ) => list.map( ( [ vertices, copies ] ) => JSON.stringify( [ 'draw', vertices, copies, box ] ) ), full = [ [ 300, 4 ], [ 600, 1 ] ], pixel = [ 0, 0, 1, 1 ];
+	const all = ( list, box ) => list.map( ( [ vertices, copies ] ) => JSON.stringify( [ 'draw', vertices, copies, box ] ) ), full = [ [ 300, 4 ], [ 600, 1 ] ];
 
 	for ( const own of [ null, [ 5, 6, 70, 80 ] ] ) {
+
+		const pixel = own === null ? [ 0, 0, 1, 1 ] : [ 5, 6, 1, 1 ];
 
 		const { during, after } = await steps( frame( own ) );
 		assert.deepEqual( during.sort(), [ ...all( full, own ), ...all( full, pixel ), ...all( [ [ 3, 1 ] ], pixel ) ].sort() );

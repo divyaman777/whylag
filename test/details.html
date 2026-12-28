@@ -41,7 +41,11 @@ gl.useProgram( light );
 let drawing = true;
 const loop = () => { if ( drawing ) { gl.drawArrays( gl.TRIANGLES, 0, 3 ); requestAnimationFrame( loop ); } };
 requestAnimationFrame( loop );
-await wait( 300 );
+
+// On a slow computer, a browser can need some seconds after its start until it asks for the first picture. Then `idle` is the right answer for everything
+// here, so this begins when it draws.
+
+await new Promise( ( resolve ) => { let left = 20; const next = () => { left --; if ( left > 0 ) requestAnimationFrame( next ); else resolve(); }; requestAnimationFrame( next ); } );
 
 // Lengths
 

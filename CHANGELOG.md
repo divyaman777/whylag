@@ -2,6 +2,20 @@
 
 Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-28
+
+### Fixed
+
+- **A short `readPixels()` in a game with a slow GPU was called `gpu` in Firefox.** The frame with the question took only a little longer than usual, but a later one waited for all the pictures that the question had held back. This wait now belongs to the question. Three of our recordings had a wrong answer because of this, and all three are right now.
+- **Too much `gpu` in a frame with JavaScript between the draw calls of many objects.** The library took over the wait of another frame that had waited longer. In the worst recording it said 18 ms for the GPU where there was nothing to gain. Now it says 5 ms.
+- **`testGpu()` could leave one wrong pixel** in the lower left corner of a WebGL game that draws only a part of its canvas, until the game drew there again. The single pixel that the test lets through is now inside the part that the game draws.
+- During `testGpu()`, the browser reports a wrong size in `scissor()` or `setScissorRect()` as usual. Before, nobody noticed it.
+
+### Changed
+
+- The list of limits in the README. New: games that keep WebGL functions in variables. Gone: game loops with `setTimeout()` in Chrome. The answer there was right in six of six recordings with 3,000 to 60,000 draw calls, three of them made with 1.0.1.
+- A test page waits until the browser draws. In one run on Windows, Firefox did not show a single picture during the first measurement. The library rightly said `idle`, but the test expected something else.
+
 ## [1.0.1] - 2026-12-28
 
 ### Fixed

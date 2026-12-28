@@ -55,15 +55,18 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 	const effects = findEffects(), wishes = [], working = []; // wishes: when the game wanted to draw while nothing was drawn, once per frame. working: how long the page was busy for each of them, per round
 	let hasWished = false, stuck = '', held = 0; // stuck: the names of effects that cannot be switched off. held: how often the game had to wait for the GPU without a new picture, per frame
 
-	// Only one pixel may be drawn. What the game sets meanwhile is kept for later.
+	// Only one pixel may be drawn: the first one of the place that the game draws itself. A pixel outside of it would stay wrong after the test. What the
+	// game sets meanwhile is kept for later.
+
+	const narrow = ( gl, { native, on, box: [ x, y, width, height ] } ) => { if ( on ) native.scissor.call( gl, x, y, Math.min( 1, width ), Math.min( 1, height ) ); else native.scissor.call( gl, 0, 0, 1, 1 ); };
 
 	const limit = ( gl ) => {
 
 		if ( step === 'normal' || cut.has( gl ) || gl.isContextLost() ) return;
-		const native = natives.find( ( x ) => x && gl instanceof x.type );
-		cut.set( gl, { native, on: native.isEnabled.call( gl, SCISSOR_TEST ), box: native.getParameter.call( gl, SCISSOR_BOX ) } );
+		const native = natives.find( ( x ) => x && gl instanceof x.type ), own = { native, on: native.isEnabled.call( gl, SCISSOR_TEST ), box: native.getParameter.call( gl, SCISSOR_BOX ) };
+		cut.set( gl, own );
 		native.enable.call( gl, SCISSOR_TEST );
-		native.scissor.call( gl, 0, 0, 1, 1 );
+		narrow( gl, own );
 
 	};
 
@@ -115,11 +118,22 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 
 		for ( const name of [ 'enable', 'disable' ] ) replace( G, name, ( original ) => function ( what ) {
 
-			if ( what === SCISSOR_TEST && cut.has( this ) ) cut.get( this ).on = name === 'enable'; else return original.apply( this, arguments );
+			const own = what === SCISSOR_TEST ? cut.get( this ) : undefined;
+			if ( own === undefined ) return original.apply( this, arguments );
+			own.on = name === 'enable';
+			narrow( this, own );
 
 		} );
 
-		replace( G, 'scissor', ( original ) => function () { if ( cut.has( this ) ) cut.get( this ).box = [ ...arguments ]; else return original.apply( this, arguments ); } );
+		replace( G, 'scissor', ( original ) => function () {
+
+			const own = cut.get( this ), box = Array.from( arguments, ( value ) => value | 0 ).slice( 0, 4 ); // whole numbers, as in the browser
+			if ( own === undefined || box.length < 4 || box[ 2 ] < 0 || box[ 3 ] < 0 ) return original.apply( this, arguments ); // a wrong size changes nothing, and the browser reports it
+			own.box = box;
+			narrow( this, own );
+
+		} );
+
 		replace( G, 'isEnabled', ( original ) => function ( what ) { return what === SCISSOR_TEST && cut.has( this ) ? cut.get( this ).on : original.apply( this, arguments ); } );
 		replace( G, 'getParameter', ( original ) => function ( what ) {
 
@@ -147,7 +161,7 @@ export async function testGpu( { framesSince, isOpen, extensions, contextOf, onS
 		return pass;
 
 	} );
-	replace( Pass, 'setScissorRect', ( original ) => function () { if ( step === 'normal' ) return original.apply( this, arguments ); } );
+	replace( Pass, 'setScissorRect', ( original ) => function ( x, y, width, height ) { return step === 'normal' || arguments.length < 4 ? original.apply( this, arguments ) : original.call( this, x, y, Math.min( 1, width ), Math.min( 1, height ) ); } );
 	for ( const name of [ 'draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect', 'executeBundles' ] ) replace( Pass, name, ( original ) => function () {
 
 		if ( step === 'noDraws' || step === 'noPicture' ) return;

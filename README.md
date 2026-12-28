@@ -187,18 +187,18 @@ From this it calculates for each frame how much shorter it would have been witho
 
 | Tested | Cases | Right |
 |---|---|---|
-| Test pages with known problems, laptop | 154 | 149 |
+| Test pages with known problems, laptop | 154 | 150 |
 | Test pages with known problems, Mac: Firefox with WebGL, Safari's engine with WebGPU | 118 | 117 |
 | Scenes in real engines, laptop | 138 | 135 |
 | `testGpu()`, laptop | 33 | 33 |
 
-<sub>Laptop: Intel Core i5-13420H with Intel UHD graphics, Linux, Chrome 159, Firefox 161. Mac: Mac mini with M4, macOS 27.2.1, Chrome 159, Firefox 162, Safari 27.2. Engines: Unity 6000.6 and 2022.3, Godot 4.7, three.js 0.188 and r128, Babylon.js 9.40, PlayCanvas 2.25. December 2026. The pictures were recorded with the last versions before 1.0.0, on the Mac with an older one than on the laptop, and judged by the rules of 1.0.0. How the later changes were tested is in the changelog.</sub>
+<sub>Laptop: Intel Core i5-13420H with Intel UHD graphics, Linux, Chrome 159, Firefox 161. Mac: Mac mini with M4, macOS 27.2.1, Chrome 159, Firefox 162, Safari 27.2. Engines: Unity 6000.6 and 2022.3, Godot 4.7, three.js 0.188 and r128, Babylon.js 9.40, PlayCanvas 2.25. December 2026. The pictures were recorded with the last versions before 1.0.0, on the Mac with an older one than on the laptop, and judged by the rules of 1.0.2. How the later changes were tested is in the changelog.</sub>
 
 **Safari itself was not tested.** Its engine was: the WebKit of Safari 27.2 in a small program of our own. The screen of the Mac was locked meanwhile, and the browsers still drew 60 pictures per second.
 
 **Where it was wrong:**
 
-- **Test pages, laptop:** the wrong cause in 1 of 154 cases. In Firefox, one `readPixels()` in a game whose GPU needs 20 ms per picture was called `gpu`. In the other 4, the main cause was right but a percentage did not fit, for example `script` 41% instead of 12% beside 64 MiB of new data.
+- **Test pages, laptop:** the main cause was right in all 154 cases. In 4 of them a percentage did not fit, for example `script` 41% instead of 12% beside 64 MiB of new data.
 - **Test pages, Mac:** an upload that costs only 0.7 ms, in Safari's engine.
 - **Engines,** all in Firefox: three.js with a texture of 4096 x 4096 pixels that is copied from a canvas in every frame (2 scenes, it said `gpu` instead of `upload`), and a Unity scene with 60,000 draw calls and heavy pixels (it said `outside` in one of two runs, and `testGpu()` found the pixels in both).
 - **Harder on purpose, not in the table:** 49 engine scenes in which the page and the GPU are busy at the same time. Right in 46. In the other three, the page needed 82 to 93% as long as the GPU.
@@ -221,7 +221,7 @@ Use it for finding problems, not in the version your players get.
 - **Reading back in the same frame.** If the page draws and then waits in `readPixels()`, the JavaScript in between can be named although the GPU was busy at the same time. The gain without the reading can be too high as well.
 - **Shaders that are built late.** Some graphics drivers build a shader only when something is drawn with it. That looks like a slow GPU. The report gives a hint.
 - **Textures from a canvas or an image in Firefox** cost time that no page can see. The report says `gpu` and gives a hint, and `testGpu()` finds out.
-- **Game loops with `setTimeout()`** instead of `requestAnimationFrame()`: in Chrome, the answer was wrong in one of our tests.
+- **Games that keep WebGL functions in variables,** such as `const set = gl.uniform4f`, and draw thousands of objects. If the browser stops the page inside such a call, the report can say `script` instead of `gpu`. `testGpu()` found the GPU in our tests, and the command runs it by itself from 3,000 draw calls per picture. Phaser 3 and 4 keep some functions this way, but we saw the wrong answer only on a test page of our own.
 - **`testGpu()` is less exact** with render bundles, indirect draw calls, occlusion queries and transform feedback. If it cannot tell whether the geometry or the draw calls cost more, it says `geometry or commands`.
 
 **What it cannot see**

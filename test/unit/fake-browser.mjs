@@ -206,7 +206,7 @@ export function fakeBrowser( { refresh = 10, webgl1 = false, worker = false, ahe
 		isEnabled( name ) { return name === 0x0C11 ? this.on : false; }
 		enable( name ) { if ( name === 0x0C11 ) this.on = true; }
 		disable( name ) { if ( name === 0x0C11 ) this.on = false; }
-		scissor( ...box ) { this.box = box; }
+		scissor( ...box ) { if ( box[ 2 ] < 0 || box[ 3 ] < 0 ) this.error = 0x0501; else this.box = box; }
 		// Not on the prototype: there the recorder would take them for functions of the browser.
 
 		static #real( self ) { if ( self instanceof Context ) return self; throw new TypeError( 'Illegal invocation' ); }

@@ -35,6 +35,7 @@ const ALIKE = 1.25; // Two stops are about as long if one takes at most so many 
 const TIMING = 0.00025, AGREE = 0.1; // milliseconds that it takes to time a call; parts of a pause. See findStops()
 const STREAK = 10, ALWAYS = 0.8, NEVER = 0.1; // frames, and parts of their time. See findStops()
 const WAITING = 0.03; // of a frame. If the page waited for less than this, it did not wait for the GPU.
+const ASKED = 0.5, NOTICED = 0.25; // of a usual frame. A question that took so long and made its own frame so much longer, see habits()
 const LIMITED = 0.15; // The GPU counts as the limit of a frame if it had nothing to do for less than this part of it.
 const MOST = 0.67; // of the wait. If copying takes so long, the data is the reason and not the drawing.
 const SMALL = 0.1; // of the time that new shaders took
@@ -343,7 +344,7 @@ export function findStops( frames, known = [] ) {
 
 	// Which part of its pauses a frame spent waiting
 
-	const partIn = ( f ) => Math.min( 1, ( f.stopped + f.strayStopped ) / ( f.pauses + f.strayPauses ) );
+	const allOf = ( f ) => f.pauses + f.strayPauses, partIn = ( f ) => Math.min( 1, ( f.stopped + f.strayStopped ) / allOf( f ) );
 	const parts = timed.map( partIn ), agree = Math.max( ...parts ) - Math.min( ...parts ) < AGREE;
 
 	const partOf = ( f ) => {
@@ -351,7 +352,12 @@ export function findStops( frames, known = [] ) {
 		if ( f.pause === 0 ) return 0;
 		let best = null;
 		for ( const x of timed ) if ( isAlike( x.pause, f.pause, agree ? TIMING * x.timed : 0 ) && ( best === null || Math.abs( x.t - f.t ) < Math.abs( best.t - f.t ) ) ) best = x;
-		return best === null ? Number( isProven( f.pause ) ) : partIn( best );
+		if ( best === null ) return Number( isProven( f.pause ) );
+
+		// It cannot have waited for longer than what is left without the work of the other one, which may have waited longer.
+
+		const part = partIn( best ), work = ( 1 - part ) * allOf( best );
+		return Math.max( 0, Math.min( part, 1 - work / allOf( f ) ) );
 
 	};
 
@@ -483,6 +489,7 @@ export function savings( f, usual ) {
 
 	const { stall } = usual, longer = Math.max( 0, f.dt - usual.dt ), echo = stall === null ? 0 : Math.min( longer, Math.max( 0, drawing - usual.parts.gpu ), stall.credit );
 	if ( echo > 0 ) for ( const cause of Object.keys( saved ) ) if ( DRAWS.includes( cause ) === false ) saved[ cause ] += echo * Math.min( 1, stall.saved[ cause ] / stall.longer );
+	if ( echo > 0 && stall.isQuestion ) saved.gpu = Math.max( 0, saved.gpu - echo );
 
 	for ( const cause of Object.keys( saved ) ) saved[ cause ] = Math.max( 0, Math.min( saved[ cause ], longer + usual.saved[ cause ] ) );
 	return saved;
@@ -499,6 +506,10 @@ const limited = ( f ) => { const parts = split( f ); return isBehind( f ) && f.d
  * these are drawn. In Firefox, nothing is waiting any more then, and the next frames are shorter than usual once more. `credit` is the time that
  * the page has been faster than usual since the stall and right after the wait. So much of the wait belongs to the stall. It is over when some
  * frames in a row have been as long as usual again (`calm`).
+ *
+ * A question to the GPU is such a stall too, although it may take only a little longer than a usual frame: the page has waited until nothing was left
+ * to draw. So the same happens afterwards as after a long stall (`most`: up to `STOCK` pictures), and one frame waits for all of these pictures. The
+ * GPU needs as long as always for each of them. So what this frame waits longer than usual belongs to the question alone.
  *
  * `stock`: how much waiting inside questions to the GPU can cost at most. Without them, the page could go on until `STOCK` pictures wait for the
  * GPU, but then the browser holds it back all the same. Several slow frames in a row share this time.
@@ -524,16 +535,16 @@ export function habits( frames, slow ) {
 
 		}
 
-		const dt = list.length >= FEW ? mean( list, ( x ) => x.dt ) : 0, longer = f.dt - dt;
+		const dt = list.length >= FEW ? mean( list, ( x ) => x.dt ) : 0, longer = f.dt - dt, hasAsked = f.behind === false && f.read > ASKED * dt && longer > NOTICED * dt;
 		let isStall = false;
 
-		if ( dt > 0 && ( f.dt > slow || longer > dt ) ) {
+		if ( dt > 0 && ( f.dt > slow || longer > dt || hasAsked ) ) {
 
-			const usual = { dt, parts: means( list, 'parts' ), saved: means( list, 'saved' ), stall: null, stock: Math.max( 0, STOCK * dt - asked ) }, saved = savings( f, usual );
+			const usual = { dt, parts: means( list, 'parts' ), saved: means( list, 'saved' ), stall: null, stock: Math.max( 0, STOCK * dt - asked ) }, saved = savings( f, usual ), first = largest( saved ), isQuestion = hasAsked && first === 'read';
 			asked += Math.min( saved.read, f.readWait );
-			isStall = longer > dt && DRAWS.includes( largest( saved ) ) === false;
-			if ( f.dt > slow ) found.set( f, { ...usual, stall: stall && { ...stall, credit: Math.min( stall.credit + faster( i + 1, dt ), stall.longer ) } } );
-			if ( isStall ) stall = { longer, saved, credit: 0, calm: 0, frames: 0 };
+			isStall = ( longer > dt || isQuestion ) && DRAWS.includes( first ) === false;
+			if ( f.dt > slow ) found.set( f, { ...usual, stall: stall && { ...stall, credit: Math.min( stall.credit + faster( i + 1, dt ), stall.most ) } } );
+			if ( isStall ) stall = { longer, most: isQuestion ? Math.max( longer, STOCK * dt ) : longer, isQuestion, saved, credit: 0, calm: 0, frames: 0 };
 
 		}
 
@@ -542,7 +553,7 @@ export function habits( frames, slow ) {
 
 		if ( stall !== null ) {
 
-			const credit = Math.min( stall.credit + dt - own( f ), stall.longer ), calm = Math.abs( own( f ) - dt ) < 0.25 * dt ? stall.calm + 1 : 0;
+			const credit = Math.min( stall.credit + dt - own( f ), stall.most ), calm = Math.abs( own( f ) - dt ) < 0.25 * dt ? stall.calm + 1 : 0;
 			stall = credit > 0 && calm < 3 && stall.frames < MANY ? { ...stall, credit, calm, frames: stall.frames + 1 } : null;
 
 		}

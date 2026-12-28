@@ -278,7 +278,7 @@ Use it for finding problems, not in the version your players get.
 - **Without a screen** (`--headless`), Chrome on Linux draws with the processor, so everything is much slower than for a player. Firefox on Linux has no WebGL then: use `xvfb-run`, or Chrome.
 - **Browsers keep built shaders.** To see what a new player sees, use an empty browser profile. The command does that by itself, but the graphics driver may still remember some.
 - **Measure in a visible window on a real computer.** Hidden browsers and virtual machines behave differently.
-- **Windows:** tested in Chrome, Edge and Firefox, but only on computers without a graphics chip. Whether the times are right there was not measured. **macOS:** the command was tested in Chrome and Firefox, always without a window. Phones were not tested.
+- **Windows:** tested in Chrome, Edge and Firefox, but only on computers without a graphics chip and without WebGPU. Whether the times are right there was not measured. **macOS:** the command was tested in Chrome and Firefox, always without a window. Phones were not tested.
 
 ## Development
 

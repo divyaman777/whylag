@@ -7,6 +7,7 @@ import { addresses, answer, didNotOpen, isQuestion } from './address.js';
 import { framesOf, gpuTestOf, inPlainWords, NO_USE, pageOf, quoted, whyNot, wrongOf } from './answers.js';
 import { findBrowser } from './browsers.js';
 import { openChrome } from './chrome.js';
+import { nobodyPlayed, pressAll } from './click.js';
 import { compare, describeChange, describeRuns, expand, readRuns, setsOf, summaryOf } from './compare.js';
 import { openFirefox } from './firefox.js';
 import { NO_SCREEN } from './launch.js';
@@ -105,7 +106,7 @@ async function playAll( options ) {
 
 }
 
-async function play( { address, seconds, skip, browser: wanted, flags, headless, sandbox }, waitForStop ) {
+async function play( { address, seconds, skip, clicks, browser: wanted, flags, headless, sandbox }, waitForStop ) {
 
 	const list = addresses( address ), found = findBrowser( wanted );
 	if ( hasNoScreen() && headless === false ) throw new Problem( NO_SCREEN, 2 );
@@ -118,15 +119,18 @@ async function play( { address, seconds, skip, browser: wanted, flags, headless,
 
 		const over = browser.over.then( ( why ) => { throw new Problem( `${ why } before there was an answer.` ); } );
 		over.catch( () => {} );
-		await Promise.race( [ open( browser, list, { hasWindow: headless === false } ), stopped, over ] );
+		const opened = await Promise.race( [ open( browser, list, { hasWindow: headless === false } ), stopped, over ] ) ? Date.now() : 0; // else a person may have clicked already
+		if ( clicks.length > 0 ) await Promise.race( [ pressAll( browser, clicks, { say } ), stopped, over ] );
 		say( `Recording for ${ spell( skip + seconds ) } in ${ found.name }.${ headless ? '' : ' Play the game in the new window and keep it visible.' }` );
-		return { ...await record( browser, { seconds, skip, stop, isFirefox: found.isFirefox } ), browser: browser.version };
+		const result = await record( browser, { seconds, skip, stop, hasClicked: clicks.length > 0, isFirefox: found.isFirefox } );
+		result.notes.push( await nobodyPlayed( browser, opened ) );
+		return { ...result, browser: browser.version };
 
 	} finally { await browser.close(); }
 
 }
 
-/** Opens the first of these addresses that works. */
+/** Opens the first of these addresses that works. Gives true if it opened at once, and false if it took time or a person. */
 export async function open( browser, list, { hasWindow = false } = {} ) {
 
 	const problems = [];
@@ -139,12 +143,12 @@ export async function open( browser, list, { hasWindow = false } = {} ) {
 
 			await browser.go( address );
 			for ( let i = 0; i < 4 && ( i === 0 || wrong?.why === 'ERR_ABORTED' ); i ++ ) { if ( i > 0 ) await sleep( 0.5 ); wrong = wrongOf( ( await browser.ask( WRONG_PAGE ) )[ 0 ] ); }
-			if ( wrong === undefined ) return;
+			if ( wrong === undefined ) return true;
 			problem = didNotOpen( address, wrong.why );
 
 		} catch ( error ) { problem = error; }
 
-		if ( await getsBetter( browser, address, problem.why, { hasWindow, hasCode: wrong?.hasCode } ) ) return;
+		if ( await getsBetter( browser, address, problem.why, { hasWindow, hasCode: wrong?.hasCode } ) ) return false;
 		problems.push( problem );
 		if ( problem.why > 400 ) break; // this is the right server. Many say 400 to http where they expect https.
 
@@ -175,7 +179,7 @@ async function getsBetter( browser, address, why, { hasWindow, hasCode } ) {
 
 }
 
-async function record( browser, { seconds, skip, stop, isFirefox } ) {
+async function record( browser, { seconds, skip, stop, hasClicked, isFirefox } ) {
 
 	const pages = new Map(); // every page keeps its last state, also when it is gone
 	let note = '', cost = 0, isChanged = false;
@@ -208,7 +212,7 @@ async function record( browser, { seconds, skip, stop, isFirefox } ) {
 
 	await wait( skip );
 	if ( note !== '' ) throw new Problem( `${ note } The first ${ spell( skip ) } are left out (--skip), so there is no answer.`, noAnswer() );
-	if ( skip > 0 ) await browser.ask( RESET );
+	if ( skip > 0 || hasClicked ) await browser.ask( RESET );
 	await wait( seconds, look );
 
 	// If the game stands still just now, that belongs into the answer. It is only known when it goes on. After Ctrl+C nobody wants to wait for long.

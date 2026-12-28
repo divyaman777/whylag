@@ -35,7 +35,7 @@ const littleSharedMemory = () => { try { const { bavail, bsize } = fs.statfsSync
  * @param {Object} browser - From findBrowser().
  * @param {Object} options - The user's `headless` and `sandbox`, more `flags` for the browser, and `each`: milliseconds between two looks at the
  *   running function, see profile.js.
- * @return {Object} `version`, `go( address )`, `ask( expression )`, `profiles()`, `over` (resolves when no page is left, with the reason) and `close()`.
+ * @return {Object} `version`, `go( address )`, `ask( expression )`, `views()`, `profiles()`, `over` (resolves when no page is left, with the reason) and `close()`.
  */
 export async function openChrome( browser, { headless, sandbox, flags, each } ) {
 
@@ -164,6 +164,51 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 
 	};
 
+	/**
+	 * Every page and frame, for click.js. The expressions run in a world of their own, so the page cannot change what they say.
+	 * - `id`, and `parent`: the view around it, or null.
+	 * - `ask( expression )`, and `inParent( work, ...values )`: runs a function in the view around it, for the <iframe> that shows this one.
+	 * - `mouse`: the left button goes `down( x, y )` and `up( x, y )`. Every view counts from its own corner.
+	 * - `isPart`: the browser draws it as a part of the view around it, so the mouse should go there. In Chrome it has none of its own then (tested).
+	 */
+	const views = async () => {
+
+		const settled = async ( list ) => ( await Promise.allSettled( list ) ).flatMap( ( x ) => x.value ?? [] ); // without what is gone or stuck
+		const listed = ( { frame, childFrames = [] } ) => [ frame, ...childFrames.flatMap( listed ) ], open = [ ...targets ].filter( ( [ , x ] ) => x.type !== 'worker' && x.crashed === false && x.dialog === false );
+
+		const all = await settled( open.map( async ( [ sessionId ] ) => {
+
+			const tell = ( method, params ) => send( method, params, { sessionId, limit: 3 } );
+			const move = ( type, x, y, more ) => tell( 'Input.dispatchMouseEvent', { type, x, y, ...more } ), left = { button: 'left', clickCount: 1 };
+			const mouse = { down: async ( x, y ) => { await move( 'mouseMoved', x, y ); await move( 'mousePressed', x, y, left ); }, up: ( x, y ) => move( 'mouseReleased', x, y, left ) };
+
+			return settled( listed( ( await tell( 'Page.getFrameTree' ) ).frameTree ).map( async ( { id, parentId }, i ) => {
+
+				const { executionContextId } = await tell( 'Page.createIsolatedWorld', { frameId: id, worldName: 'whylag' } );
+				const ask = async ( expression ) => ( await tell( 'Runtime.evaluate', { expression, contextId: executionContextId, returnByValue: true, awaitPromise: true } ) ).result.value;
+				return { id, parentId, tell, executionContextId, ask, isPart: i > 0, mouse: i > 0 ? undefined : mouse };
+
+			} ) );
+
+		} ) );
+
+		for ( const view of all ) {
+
+			view.parent = view.parentId === undefined ? null : all.find( ( x ) => x.id === view.parentId );
+
+			view.inParent = async ( work, ...values ) => {
+
+				const { tell, executionContextId } = view.parent, { backendNodeId } = await tell( 'DOM.getFrameOwner', { frameId: view.id } ), { object: { objectId } } = await tell( 'DOM.resolveNode', { backendNodeId, executionContextId } );
+				return ( await tell( 'Runtime.callFunctionOn', { objectId, functionDeclaration: work, arguments: values.map( ( value ) => ( { value } ) ), returnByValue: true } ) ).result.value;
+
+			};
+
+		}
+
+		return all.filter( ( x ) => x.parent !== undefined );
+
+	};
+
 	/** Which functions were running: one record for every page, frame and worker, see profile.js. */
 	const profiles = async () => ( await Promise.all( [ ...targets ].filter( ( [ , target ] ) => target.records ).map( ( [ sessionId ] ) => send( 'Profiler.stop', {}, { sessionId } ).then( ( { profile } ) => [ fromChrome( profile ) ], () => [] ) ) ) ).flat();
 
@@ -197,7 +242,7 @@ export async function openChrome( browser, { headless, sandbox, flags, each } ) 
 		await send( 'Browser.setDownloadBehavior', { behavior: 'deny' } ).catch( () => {} ); // else a file that the page sends would stay in the user's downloads
 		await send( 'Target.setAutoAttach', follow( 'page' ) );
 		await Promise.race( [ ready, over.then( () => { throw new Problem( 'The browser was closed' ); } ), new Promise( ( resolve, reject ) => setTimeout( () => reject( new Problem( noPage( browser.name ) ) ), 20000 ).unref() ) ] );
-		return { version: product, go, ask, profiles, over, close };
+		return { version: product, go, ask, views, profiles, over, close };
 
 	} catch ( error ) { clean(); throw error; }
 

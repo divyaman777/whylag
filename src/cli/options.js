@@ -22,8 +22,11 @@ test of a few seconds at the end finds out what keeps it busy.
 
   --seconds <number>  how long to record, 30 if not given
   --skip <number>     seconds to leave out at the start, for example a loading screen
+  --click <text>      first press the button or link with this text. Repeat it for menus:
+                      --click Play --click "Level 1". --skip counts from the last click.
   --runs <number>     repeat all of this so many times, each time with an empty profile
   --browser <name>    chrome, edge, chromium, firefox, or the path of a program
+  --browser-flag=<x>  a switch for the browser itself, like --mute-audio. Can be repeated.
   --json              print all numbers as JSON
   --headless          without a window, for computers that have no screen. Open only
                       pages you trust. The numbers do not stand for real players.
@@ -33,6 +36,7 @@ test of a few seconds at the end finds out what keeps it busy.
 Examples
   whylag localhost:5173
   whylag https://example.com/game --skip 10 --browser firefox
+  whylag localhost:5173 --click "Start game" --skip 5
   whylag localhost:5173 --runs 3 --json > before.json    (then the same for after.json)
   whylag compare before.json after.json
 
@@ -40,15 +44,15 @@ Ctrl+C ends the recording early and prints the answer. A second Ctrl+C quits.
 
 Exit codes
   0    an answer was printed
-  1    no answer: the page did not open, crashed, or drew nothing. Or a mistake in
-       this tool, then the answer can be incomplete
+  1    no answer: the page did not open, crashed, or drew nothing, or the button for
+       --click did not come. Or a mistake in this tool, then the answer can be incomplete
   2    wrong options, or no browser found
   130  stopped with Ctrl+C before there was an answer`;
 
 const text = { type: 'string' }, yes = { type: 'boolean' };
 const OPTIONS = { seconds: text, skip: text, runs: text, browser: text, json: yes, headless: yes, 'no-sandbox': yes, help: { ...yes, short: 'h' }, version: { ...yes, short: 'v' },
-	'browser-flag': { ...text, multiple: true } }; // passed on to the browser as it is. Only our own tests need it, so the help does not list it.
-const NEEDS = { seconds: 'a number from 1 to 600', skip: 'a number from 0 to 600', runs: 'a whole number from 1 to 20', browser: 'a name or a path', 'browser-flag': 'a value' };
+	click: { ...text, multiple: true }, 'browser-flag': { ...text, multiple: true } };
+const NEEDS = { seconds: 'a number from 1 to 600', skip: 'a number from 0 to 600', runs: 'a whole number from 1 to 20', click: 'the text of a button', browser: 'a name or a path', 'browser-flag': 'a value' };
 
 /** @return {Object} The options. Throws a Problem if one is wrong. */
 export function parse( args ) {
@@ -56,7 +60,7 @@ export function parse( args ) {
 	const { values, positionals, tokens } = parseArgs( { args, options: OPTIONS, allowPositionals: true, strict: false, tokens: true } );
 	const wrong = ( message ) => { throw new Problem( `${ message } See whylag --help.`, 2 ); };
 	const asks = ( ...spellings ) => tokens.some( ( { kind, index } ) => kind === 'option' && spellings.includes( args[ index ] ) );
-	const options = { address: positionals[ 0 ], seconds: 30, skip: 0, runs: 1, browser: undefined, flags: values[ 'browser-flag' ] ?? [], json: values.json === true, headless: values.headless === true,
+	const options = { address: positionals[ 0 ], seconds: 30, skip: 0, runs: 1, clicks: values.click ?? [], browser: undefined, flags: values[ 'browser-flag' ] ?? [], json: values.json === true, headless: values.headless === true,
 		sandbox: values[ 'no-sandbox' ] === undefined, help: asks( '-h', '--help' ), version: asks( '-v', '--version' ) };
 
 	if ( options.help || options.version ) return options;

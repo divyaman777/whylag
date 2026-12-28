@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { addresses, didNotOpen, isThisComputer } from '../../src/cli/address.js';
-import { parse } from '../../src/cli/options.js';
+import { HELP, parse } from '../../src/cli/options.js';
 
 const refuses = ( run, words ) => assert.throws( run, ( error ) => {
 
@@ -114,7 +114,7 @@ test( 'why a page did not open, in the words of both browsers', () => {
 
 test( 'options', () => {
 
-	const usual = { address: 'localhost:5173', seconds: 30, skip: 0, runs: 1, browser: undefined, flags: [], json: false, headless: false, sandbox: true, help: false, version: false };
+	const usual = { address: 'localhost:5173', seconds: 30, skip: 0, runs: 1, clicks: [], browser: undefined, flags: [], json: false, headless: false, sandbox: true, help: false, version: false };
 	assert.deepEqual( parse( [ 'localhost:5173' ] ), usual );
 	assert.deepEqual( parse( [ '--seconds', '12.5', '--skip=3', 'localhost:5173', '--json', '--headless', '--no-sandbox', '--browser', 'C:\\Program Files\\x.exe', '--browser-flag=--a', '--browser-flag=--b=c' ] ),
 		{ ...usual, seconds: 12.5, skip: 3, json: true, headless: true, sandbox: false, browser: 'C:\\Program Files\\x.exe', flags: [ '--a', '--b=c' ] } );
@@ -122,6 +122,7 @@ test( 'options', () => {
 	assert.deepEqual( parse( [ 'compare', 'before-1.json', 'before-2.json', 'after.json' ] ), { files: [ 'before-1.json', 'before-2.json', 'after.json' ], json: false } );
 	assert.equal( parse( [ './compare' ] ).address, './compare', 'a game can have this name too' );
 	assert.equal( parse( [ 'compare', '--help' ] ).help, true );
+	assert.deepEqual( parse( [ 'localhost:5173', '--click', 'Play', '--click=Level 1 -> easy', '--skip', '3' ] ), { ...usual, skip: 3, clicks: [ 'Play', 'Level 1 -> easy' ] }, 'in this order' );
 	for ( const x of [ '--help', '-h' ] ) assert.equal( parse( [ x ] ).help, true );
 	for ( const x of [ '--version', '-v' ] ) assert.equal( parse( [ x ] ).version, true );
 	assert.equal( parse( [ '--wrong', '--help' ] ).help, true, 'help is what this person needs' );
@@ -145,8 +146,17 @@ test( 'wrong options', () => {
 	for ( const x of [ '0', '21', '2.5', 'abc', '' ] ) wrong( [ 'a.com', `--runs=${ x }` ], /--runs needs a whole number from 1 to 20/ );
 	wrong( [ 'a.com', '--browser' ], /--browser needs a name or a path/ );
 	wrong( [ 'a.com', '--browser=' ], /--browser needs a name or a path/ );
+	for ( const x of [ [ '--click' ], [ '--click=' ], [ '--click', ' ' ], [ '--click', '--json' ] ] ) wrong( [ 'a.com', ...x ], /--click needs the text of a button/ );
+	wrong( [ 'a.com', '--browser-flag' ], /--browser-flag needs a value/ );
 	wrong( [ 'a.com', '--json=yes' ], /--json takes no value/ );
 	wrong( [], /Which game\?/ );
 	wrong( [ 'my', 'game/index.html' ], /Only one address.*quotes/ );
+
+} );
+
+test( 'the help lists every option', () => {
+
+	for ( const x of [ 'seconds', 'skip', 'click', 'browser', 'browser-flag', 'json', 'headless', 'no-sandbox', 'help', 'version' ] ) assert.match( HELP, new RegExp( `^ .*--${ x }(?![\\w-])`, 'm' ), x );
+	for ( const line of HELP.split( '\n' ) ) assert.ok( line.length <= 90, `too long for a narrow terminal: ${ line }` );
 
 } );

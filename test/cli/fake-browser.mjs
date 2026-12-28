@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Stands in for a browser that makes mistakes. The variable FAKE says which one, or in JSON what the recorder in its page answers: `report`, and
-// `test` for the test of the GPU. It understands just enough of the Chrome DevTools protocol.
+// `test` for the test of the GPU. Also what click.js finds in the page: a `button`, the `names` of all, and whether somebody has `touched` it.
+// It understands just enough of the Chrome DevTools protocol.
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -28,10 +29,22 @@ const send = ( message ) => {
 
 };
 
+const answerTo = ( question ) => {
+
+	if ( question.includes( 'scope.report()' ) ) return state;
+	if ( question.includes( 'testGpu()' ) ) return told.test;
+	if ( question.includes( 'eventCounts' ) ) return told.touched;
+	if ( question.includes( '"wanted":null' ) ) return told.names ?? [];
+	if ( question.includes( '"wanted":' ) ) return told.button ?? { state: 'missing' };
+	if ( question.includes( 'whylagArrived' ) ) return true;
+
+};
+
 const answers = {
 	'Browser.getVersion': () => ( { product: 'Fäke/1 – ☃' } ),
-	'Page.getFrameTree': () => ( { frameTree: {} } ),
-	'Runtime.evaluate': ( { expression } ) => ( { result: { value: expression.includes( 'scope.report()' ) ? state : expression.includes( 'testGpu()' ) ? told.test : undefined } } )
+	'Page.getFrameTree': () => ( { frameTree: { frame: { id: 'the page' } } } ),
+	'Page.createIsolatedWorld': () => ( { executionContextId: 1 } ),
+	'Runtime.evaluate': ( { expression } ) => ( { result: { value: answerTo( expression ) } } )
 };
 
 let rest = '';

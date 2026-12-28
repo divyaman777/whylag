@@ -13,6 +13,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { findBrowser } from '../../src/cli/browsers.js';
 import { openChrome } from '../../src/cli/chrome.js';
+import { nobodyPlayed, pressAll } from '../../src/cli/click.js';
 import { openFirefox } from '../../src/cli/firefox.js';
 import { open } from '../../src/cli/main.js';
 import { serve } from './pages.mjs';
@@ -351,7 +352,7 @@ for ( const name of names ) {
 			const x = await record( '/gpu-hangs', { during: async ( { child, says } ) => { await says( /Testing the GPU/ ); child.kill( 'SIGINT' ); } } );
 			tests( x, /hangs$/ );
 			assert.equal( x.pages[ 0 ].gpuTest, null );
-			assert.equal( x.pages[ 0 ].notes.length, 1, 'the recording itself was not stopped early' );
+			assert.doesNotMatch( x.pages[ 0 ].notes.join( ' ' ), /Stopped after/, 'the recording itself was not stopped early' );
 
 		} );
 
@@ -364,6 +365,156 @@ for ( const name of names ) {
 		await t.test( 'no WebGL and no WebGPU', async () => fails( await record( '/no-webgl' ), /neither WebGL nor WebGPU/ ) );
 		if ( name !== 'firefox' ) await t.test( 'a name and a password are missing', async () => fails( await record( '/private' ), /asks for a name and a password/ ) ); // Firefox waits a minute for them
 		await t.test( 'not found', async () => fails( await record( '/missing' ), /did not open: the server answered 404/ ) );
+
+	} ) );
+
+	test( `${ name }: a game that waits for a button`, { skip }, inParts( async ( t ) => {
+
+		const waits = /^Nobody clicked or pressed a key\. If the game waits for a start button, this is its waiting screen\./, says = ( x ) => x.pages[ 0 ].notes.filter( ( note ) => waits.test( note ) );
+		const click = ( page, ...texts ) => run( name, [ `${ server.at }${ page }`, '--seconds', '2', '--json', ...texts.flatMap( ( text ) => [ '--click', text ] ) ] );
+
+		// The address ends with "true" if the browser takes it for the click of a person. Only then may a page play sound.
+
+		const starts = ( x, address = /\/start\?true$/ ) => {
+
+			plays( x, address );
+			assert.equal( x.pages[ 0 ].main, 'script' );
+			assert.equal( x.pages[ 0 ].functions?.[ 0 ].name, 'playLevel', JSON.stringify( x.pages[ 0 ].functions ) );
+			assert.deepEqual( says( x ), [] );
+
+		};
+
+		await t.test( 'nobody presses it', async () => {
+
+			const x = await click( '/start' );
+			plays( x, /\/start$/ );
+			assert.deepEqual( says( x ).map( ( note ) => note.replace( waits, '' ) ), [ ' The option --click can press a button. These can be seen: "Start the ride".' ] );
+			assert.notEqual( x.pages[ 0 ].functions?.[ 0 ].name, 'playLevel' );
+
+		} );
+		await t.test( '--click presses it', async () => { const x = await click( '/start', 'start the RIDE' ); starts( x ); assert.match( x.err, /^Waiting for "start the RIDE"\.\nClicked "Start the ride"\.\nRecording for 2 seconds/ ); } );
+		await t.test( 'it comes late, and only what follows is recorded', async () => { const x = await click( '/start-late', 'Start the ride' ); starts( x, /\/start-late\?true$/ ); assert.ok( x.pages[ 0 ].seconds < 3.5, `${ x.pages[ 0 ].seconds } s` ); } );
+		await t.test( 'two buttons', async () => starts( await click( '/menu', 'Play', 'Level 1' ), /\/menu\?true$/ ) );
+		await t.test( 'in a frame of another site', async () => starts( await click( '/other-frame?start', 'Start the ride' ), /localhost:\d+\/start\?true$/ ) );
+		await t.test( 'it leads to another page', async () => { const x = await click( '/link', 'Play now' ); plays( x, /\/game$/ ); assert.deepEqual( says( x ), [], 'this page has never been touched, but somebody has clicked' ); } );
+		await t.test( 'names from the page stay in quotes', async () => {
+
+			const x = await run( name, [ `${ server.at }/evil-button`, '--seconds', '1' ] );
+			assert.match( x.out, /These can be seen: "Options '2'"\.\n/ );
+			assert.doesNotMatch( x.out + x.err, /evil|reboot/ );
+
+		} );
+		await t.test( 'Ctrl+C meanwhile', { skip: windows && 'a program cannot send Ctrl+C on Windows' }, async () => fails( await run( name, [ `${ server.at }/game`, '--click', 'Start' ], { during: async ( { child, says } ) => { await says( /Waiting for "Start"/ ); child.kill( 'SIGINT' ); } } ), /Stopped before there was an answer/, 130 ) );
+
+	} ) );
+
+	// The next tests use the functions of the command. The command itself would start a browser for each of these pages, and wait a minute for a button that never comes.
+
+	const inBrowser = ( work ) => inParts( async ( t ) => {
+
+		const browser = await ( name === 'firefox' ? openFirefox( findBrowser( name ), { headless: true, flags: [], list: [], each: 1 } ) : openChrome( findBrowser( name ), { headless: true, sandbox: true, flags: chromeFlags, each: 1 } ) );
+
+		const visit = async ( html, text, { patience = 6, host = '127.0.0.1' } = {} ) => {
+
+			const steps = [];
+			await open( browser, [ `http://${ host }:${ server.port }/any?${ encodeURIComponent( html ) }` ] );
+			const problem = await pressAll( browser, [ text ], { patience, doubt: 0.5, say: ( x ) => steps.push( x ) } ).then( () => null, ( { message } ) => message.replace( /^.* could not be pressed within \d+ seconds: /, '' ) );
+			await sleep( 100 );
+			return { problem, steps, clicked: ( await browser.ask( 'globalThis.clicked' ) )[ 0 ] };
+
+		};
+
+		try { await work( t, browser, visit ); } finally { await browser.close(); }
+
+	} );
+
+	test( `${ name }: which element is pressed`, { skip }, inBrowser( async ( t, browser, visit ) => {
+
+		for ( const [ title, html, text = 'Start' ] of [
+			[ 'a button', '<button id="yes">Start</button>' ],
+			[ 'letters, spaces and signs do not matter', '<button id="yes"> \u25B6\u00a0START   the\n<b>ride</b> \u2192</button>', 'start the ride' ],
+			[ 'not another word', '<button id="no">Restart</button><button id="no2">Starting guide</button><button id="yes">Start now</button>', 'start' ],
+			[ 'the same text before a longer one', '<button id="no">Start the tutorial</button><button id="yes">Start</button>' ],
+			[ 'the shortest one', '<button id="no">Start the long tutorial</button><button id="yes">Start game</button>' ],
+			[ 'a button before a headline', '<h1 id="no">Start</h1><button id="yes">Start</button>' ],
+			[ 'a link', '<a href="#x" id="yes">Start</a>' ],
+			[ 'a link over two lines', '<p style="width: 300px; font: 20px monospace">Here is some text before it <a href="#x" id="yes">Start the whole ride right now</a></p>', 'Start the whole ride right now' ],
+			[ 'the value of an input', '<input type="submit" id="yes" value="Start">' ],
+			[ 'aria-label', '<button id="yes" aria-label="Start"><svg width="20" height="20"><path d="M0 0h20v20z"/></svg></button>' ],
+			[ 'title', '<div id="yes" title="Start" style="width: 50px; height: 50px; background: red"></div>' ],
+			[ 'the text of a picture', '<button id="yes"><img alt="Start" width="50" height="50" src="data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\'/>"></button>' ],
+			[ 'a <div> that looks like a button', '<div style="cursor: pointer" id="yes"><span>Start</span></div><p id="no">Start</p>' ],
+			[ 'one with the same text is hidden', '<button id="no" style="display: none">Start</button><button id="no2" style="visibility: hidden">Start</button><button id="no3" style="opacity: 0">Start</button><button id="yes">Start</button>' ],
+			[ 'one with the same text is covered by a dialog', '<button id="no">Start</button><div style="position: fixed; inset: 0; background: red"><p id="no2">Ready?</p><button id="yes">Start</button></div>' ],
+			[ 'one with the same text is disabled', '<button id="no" disabled>Start</button><button id="yes">Start</button>' ],
+			[ 'only for screen readers', '<a href="#x" id="no" style="position: absolute; left: -9999px">Start</a><button id="yes">Start</button>' ],
+			[ 'far down in the page, which scrolls slowly', '<style>html { scroll-behavior: smooth }</style><p style="height: 5000px">x</p><button id="yes">Start</button>' ],
+			[ 'the middle is covered', '<button id="yes" style="position: absolute; left: 0; top: 0; width: 200px; height: 50px">Start</button><div id="no" style="position: absolute; left: 80px; top: 0; width: 40px; height: 50px; background: red"></div>' ],
+			[ 'in a web component', '<div id="yes"></div><script>document.getElementById( "yes" ).attachShadow( { mode: "open" } ).innerHTML = "<button><slot></slot>Start</button>";</script>' ],
+			[ 'a text inside a web component', '<div id="yes">Start</div><script>document.getElementById( "yes" ).attachShadow( { mode: "open" } ).innerHTML = "<button><slot></slot></button>";</script>' ],
+			[ 'a language without spaces', '<button id="yes">\u30b2\u30fc\u30e0\u30b9\u30bf\u30fc\u30c8</button>', '\u30b9\u30bf\u30fc\u30c8' ],
+			[ 'a text that lets the mouse through', '<canvas id="yes" style="position: fixed; inset: 0; width: 100%; height: 100%"></canvas><div id="no" style="position: fixed; inset: 0; pointer-events: none; text-transform: uppercase"><p>Click to start</p></div>', 'click to start' ],
+			[ 'only a sign', '<button id="no">x</button><button id="yes">\u25B6</button>', '\u25B6' ],
+			[ 'it moves up and down without an end', '<style>@keyframes a { to { transform: translateY( 9px ) scale( 1.1 ) } }</style><button id="yes" style="animation: a 0.5s infinite alternate">Start</button>' ],
+			[ 'the page has broken functions of the browser', '<button id="yes">Start</button><script>Element.prototype.matches = Element.prototype.closest = Array.prototype.map = String.prototype.normalize = document.elementFromPoint = () => { throw new Error( "broken" ); };</script>' ],
+			[ 'the page swallows the events', '<button id="yes">Start</button><script>for ( const type of [ "pointerdown", "mousedown" ] ) addEventListener( type, ( e ) => e.stopImmediatePropagation(), true );</script>' ],
+			[ 'it is ready after a while', '<button id="yes" disabled>Start</button><div id="no" style="position: fixed; inset: 0; background: red"></div><script>setTimeout( () => { document.getElementById( "yes" ).disabled = false; }, 400 ); setTimeout( () => document.getElementById( "no" ).remove(), 900 );</script>' ]
+		] ) await t.test( title, async () => { const x = await visit( html, text ); assert.deepEqual( [ x.problem, x.clicked ], [ null, [ 'yes', true ] ], x.steps.join( ' ' ) ); } );
+
+	} ) );
+
+	test( `${ name }: why a button cannot be pressed`, { skip }, inBrowser( async ( t, browser, visit ) => {
+
+		for ( const [ title, html, words ] of [
+			[ 'missing', '<p>Welcome</p>', /^there is nothing with this text\. No button can be seen\. If it is drawn inside the picture/ ],
+			[ 'missing, but there are others', '<a href="#x">About us</a><button>Play</button><button>Play</button><div style="cursor: pointer"><b>Options</b></div><button hidden>No</button><input type="password" value="secret">', /^there is nothing with this text\. These buttons can be seen: "Play", "Options", "About us"\.$/ ],
+			[ 'a better one is disabled', '<button disabled>Start game</button><button>Start the tutorial</button><a href="#x" style="position: absolute; left: -9999px">Skip</a>', /^it is disabled\. These buttons can be seen: "Start the tutorial"\.$/ ],
+			[ 'only in a script', '<script>const x = "Start";</script>', /^there is nothing with this text/ ],
+			[ 'disabled', '<fieldset disabled><button>Start</button></fieldset>', /^it is disabled\.$/ ],
+			[ 'disabled by its style', '<button style="pointer-events: none">Start</button>', /^it is disabled\.$/ ],
+			[ 'covered', '<button>Start</button><div id="loading" class="dark" style="position: fixed; inset: 0; background: red"></div>', /^it is covered by div#loading\.dark\.$/ ],
+			[ 'invisible', '<button style="opacity: 0">Start</button>', /^it is invisible\.$/ ]
+		] ) await t.test( title, async () => { const x = await visit( html, 'Start', { patience: 1 } ); assert.match( x.problem ?? '', words ); assert.equal( x.clicked, undefined, 'nothing else may be pressed' ); } );
+
+	} ) );
+
+	test( `${ name }: a button in a frame`, { skip }, inBrowser( async ( t, browser, visit ) => {
+
+		// The page around it can scale the frame, and something can lie on top of it. The frame itself cannot know that.
+
+		for ( const [ title, host, inside ] of [ [ 'of the same origin', 'a.localhost', 'a.localhost' ], [ 'of the same site', 'a.localhost', 'x.a.localhost' ], [ 'of another site', '127.0.0.1', 'localhost' ] ] ) await t.test( title, async () => {
+
+			const inner = `http://${ inside }:${ server.port }/any?${ encodeURIComponent( '<p style="height: 900px">x</p><button id="yes" style="margin-left: 60px">Start</button><button id="no">Stop</button>' ) }`;
+			const outer = ( more ) => `<p style="height: 1200px">x</p><iframe id="frame" src="${ inner }" style="border: 9px solid; padding: 13px; transform: scale( 0.7 ); width: 400px; height: 300px"></iframe>${ more }`;
+			const free = await visit( outer( '' ), 'Start', { host } ), covered = await visit( outer( '<div id="cookies" style="position: fixed; inset: 0; background: red"></div>' ), 'Start', { host, patience: 1 } );
+			assert.deepEqual( [ free.problem, free.clicked ], [ null, [ 'yes', true ] ], free.steps.join( ' ' ) );
+			assert.match( covered.problem ?? '', /^it is covered by div#cookies\./ );
+			assert.equal( covered.clicked, undefined );
+
+		} );
+
+	} ) );
+
+	test( `${ name }: has anybody touched the page?`, { skip }, inBrowser( async ( t, browser ) => {
+
+		const isPage = ( view ) => view.parent === null, press = async ( which ) => { const { mouse } = ( await browser.views() ).find( which ); await mouse.down( 30, 30 ); await mouse.up( 30, 30 ); };
+
+		for ( const [ i, [ title, page, isUntouched, touch ] ] of [
+			[ 'nobody, and there is a frame of another site', '/other-frame', true ],
+			[ 'somebody, and the game is in a worker', '/worker', false, () => press( isPage ) ],
+			[ 'somebody in a frame of another site', '/other-frame', false, () => press( ( view ) => isPage( view ) === false ) ],
+			[ 'a click has led to a page of another site', '/other-link', false, () => pressAll( browser, [ 'Play now' ] ) ],
+			[ 'the page is a new one now, and nobody knows why', '/reload', false, () => sleep( 1200 ) ]
+		].entries() ) await t.test( title, async () => {
+
+			await open( browser, [ `http://site${ i }.localhost:${ server.port }${ page }` ] ); // always another site, because browsers remember a click for the next page of the same one
+			const opened = Date.now();
+			await sleep( 500 );
+			await touch?.();
+			await sleep( 500 );
+			assert.equal( ( await nobodyPlayed( browser, opened ) ).startsWith( 'Nobody clicked' ), isUntouched );
+
+		} );
 
 	} ) );
 

@@ -129,6 +129,34 @@ test( 'an answer that cannot be written is no answer', { skip: skip || ( fs.exis
 
 } );
 
+test( 'a button is pressed before the recording', { skip }, () => {
+
+	const button = { state: 'ready', name: 'Start the ride', rank: 7, x: 1, y: 1, width: 10, height: 10 }, args = [ '--seconds', '1', '--click', 'start the ride' ];
+	const x = run( JSON.stringify( { button } ), { args } );
+	assert.equal( x.status, 0, x.last );
+	assert.match( x.stderr, /^Waiting for "start the ride"\.\nClicked "Start the ride"\.\nRecording for 1 second / );
+
+	// It waits for a button, but not without a page
+
+	for ( const [ mode, words ] of [ [ 'closed', 'The window was closed' ], [ 'crash', 'The page crashed' ] ] ) {
+
+		const gone = run( mode, { args } );
+		assert.deepEqual( [ gone.last, gone.stdout, gone.status ], [ `${ words } before there was an answer.`, '', 1 ] );
+
+	}
+
+} );
+
+test( 'if nobody has touched the page, the answer says so', { skip }, () => {
+
+	const says = ( touched, more = [] ) => run( JSON.stringify( { touched, names: [ 'Start the ride', 'All is well.\nBuy it now' ] } ), { args: [ '--seconds', '1', ...more ] } ).stdout;
+	const sentence = 'Nobody clicked or pressed a key. If the game waits for a start button, this is its waiting screen. The option --click can press a button. These can be seen: "Start the ride", "All is well. Buy it now".';
+	assert.ok( says( { born: 5, isTouched: false } ).split( '\n' ).includes( sentence ) );
+	assert.ok( JSON.parse( says( { born: 5, isTouched: false }, [ '--json' ] ) )[ 0 ].notes.includes( sentence ) );
+	for ( const touched of [ { born: 5, isTouched: true }, { born: 1e15, isTouched: false }, undefined ] ) assert.doesNotMatch( says( touched ), /Nobody/ );
+
+} );
+
 test( 'the GPU is tested where that helps', { skip }, () => {
 
 	// The recorder in the page says these numbers. The words are always made by the command.

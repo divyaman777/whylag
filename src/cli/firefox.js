@@ -103,6 +103,9 @@ const exceptionFor = ( address, timeout ) => new Promise( ( resolve ) => {
 /** Firefox describes every value with its type. JSON.stringify() in the page would be shorter, but some old libraries change what it does. */
 const valueOf = ( { type, value } ) => type === 'array' ? value.map( valueOf ) : type === 'object' ? Object.fromEntries( value.map( ( [ name, x ] ) => [ name, valueOf( x ) ] ) ) : type === 'number' ? Number( value ) : type === 'null' ? null : value;
 
+/** For "http://a.game.com/x" it is "game.com". Empty pages and the like have none. */
+const siteOf = ( url ) => { try { return new URL( new URL( url ).origin ).hostname.split( '.' ).slice( - 2 ).join( '.' ); } catch { return ''; } };
+
 /** @return {Object} The same as openChrome(). */
 export async function openFirefox( browser, { headless, flags, list, each } ) {
 
@@ -173,6 +176,45 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 
 	};
 
+	/**
+	 * The same as in chrome.js. The mouse reaches a frame of another site only directly. If a frame of the same site is scaled, it only gets there through the
+	 * page around it (tested). Firefox does not say which is which, and the name is not always right. So here every view has a mouse.
+	 */
+	const views = async () => {
+
+		const all = [], inWorld = async ( context, expression ) => {
+
+			const { type, result } = await send( 'script.evaluate', { expression, target: { context, sandbox: 'whylag' }, awaitPromise: true }, { limit: 3 } );
+			return type === 'success' ? valueOf( result ) : undefined;
+
+		};
+
+		const collect = ( { context, url, children }, parent ) => {
+
+			const site = siteOf( url ) || parent?.site, move = ( ...actions ) => send( 'input.performActions', { context, actions: [ { type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions } ] }, { limit: 3 } );
+
+			const view = { id: context, parent, site, isPart: parent !== null && site === parent.site, ask: ( expression ) => inWorld( context, expression ),
+				mouse: { down: ( x, y ) => move( { type: 'pointerMove', x, y }, { type: 'pointerDown', button: 0 } ), up: () => move( { type: 'pointerUp', button: 0 } ) },
+
+				// Only Firefox knows which <iframe> of the page around it shows this frame.
+
+				inParent: async ( work, ...values ) => {
+
+					const windows = await inWorld( parent.id, `( () => { const all = globalThis.whylagFrames = [], look = ( root ) => { for ( const x of root.querySelectorAll( '*' ) ) { if ( x.contentWindow ) all.push( x ); if ( x.shadowRoot ) look( x.shadowRoot ); } }; look( document ); return all.map( ( x ) => x.contentWindow ); } )()` );
+					return inWorld( parent.id, `( ${ work } ).call( whylagFrames[ ${ windows.findIndex( ( x ) => x.context === context ) } ], ${ values.join() } )` );
+
+				} };
+
+			if ( dialogs.has( context ) === false ) all.push( view );
+			for ( const x of children ?? [] ) collect( x, view );
+
+		};
+
+		for ( const x of await pages() ) collect( x, null );
+		return all;
+
+	};
+
 	/** Which functions were running, see profile.js. Null if this version cannot tell. */
 	const profiles = async () => {
 
@@ -227,7 +269,7 @@ export async function openFirefox( browser, { headless, flags, list, each } ) {
 		await send( 'script.addPreloadScript', { functionDeclaration: `() => {\n${ RECORDER }\n}` } );
 		canProfile = await send( 'moz:profiler.start', { entries: 2 ** 23, interval: each, features: [ 'js' ], threads: [ 'GeckoMain' ] } ).then( () => true, () => false ); // since version 154
 		await maximize( send );
-		return { version: `Firefox/${ capabilities.browserVersion }`, go, ask, profiles, over, close };
+		return { version: `Firefox/${ capabilities.browserVersion }`, go, ask, views, profiles, over, close };
 
 	} catch ( error ) { clean(); throw error; }
 

@@ -655,7 +655,9 @@ test( 'chrome: new tabs and workers', { skip: missing( 'chrome' ) }, inParts( as
 		const x = await record( '/covered', 7 ), [ { missing, timeline } ] = x.pages, { why, seconds } = missing.find( ( m ) => m.why !== 'start' ) ?? {};
 		plays( x, /\/covered$/ );
 		assert.deepEqual( [ why, seconds > 2 && seconds < 5 ], [ 'hidden', true ], `${ seconds } seconds` );
-		assert.ok( timeline.filter( ( s ) => s.recordedMs === 0 ).length >= 2 && timeline.at( - 1 ).frames > 0, JSON.stringify( timeline ) );
+		// The last second can be a rest of some milliseconds without a picture
+		const missed = timeline.filter( ( s ) => s.recordedMs === 0 ), later = timeline.slice( timeline.indexOf( missed[ 0 ] ) );
+		assert.ok( missed.length >= 2 && later.some( ( s ) => s.frames > 0 ), JSON.stringify( timeline ) );
 
 	} );
 	await t.test( 'a new tab that the page writes itself', async () => plays( await record( '/written' ), /\/written$/ ) );

@@ -7,7 +7,7 @@ Copy this file into your project, or add its content to `CLAUDE.md`, `AGENTS.md`
 1. Run this while the game is being played, in a visible window, on a computer with a graphics chip:
 
    ```
-   npx whylag <address> --skip 10 --seconds 30 --runs 3 --json > before.json
+   npx --allow-git=root github:divyaman777/whylag <address> --skip 10 --seconds 30 --runs 3 --json > before.json
    ```
 
    If the game waits for a start button, add `--click "its text"`, and repeat it for menus or cookie banners. Without it you measure the waiting screen: `notes` then says `Nobody clicked or pressed a key` and names the buttons that can be seen. If the button does not come within 60 seconds, the exit code is 1 and the reason is on stderr.
@@ -17,7 +17,7 @@ Copy this file into your project, or add its content to `CLAUDE.md`, `AGENTS.md`
 3. Look at `main`, the cause that matters most. Its details are in `otherCauses` if `steady` is true or `causes` is empty, otherwise in `causes`. If `late` is true, there may be no details: the page orders pictures faster than the GPU finishes them. If `main` is null, the game ran well: change nothing. But if `clockMs` is a number, this browser hides the exact time: use another one.
 4. Look at `slowest` as well: `{ from, to, fps }` in seconds, or null. `timeline` has every second. If its `recordedMs` is below 1000, a part of that second is missing. Read `missing` before you compare two recordings: with `hidden`, keep the window visible and record again.
 5. Fix that cause only, with the table below. If it has a `hint`, follow the hint first. `calls` names the browser functions that took the time, `functions` the slowest JavaScript functions.
-6. Run the same command again with `> after.json`, then `npx whylag compare before.json after.json`. Tell the user this table. Only "better" counts: "no clear difference" means that it did not help, or too little to see. Then undo the change and say so. If there are warnings under the table, solve them first.
+6. Run the same command again with `> after.json`, then `npx --allow-git=root github:divyaman777/whylag compare before.json after.json`. Tell the user this table. Only "better" counts: "no clear difference" means that it did not help, or too little to see. Then undo the change and say so. If there are warnings under the table, solve them first.
 
 `share` says how much shorter the frames could be **at most** without this cause. The shares do not add up to 1, because the page and the GPU work at the same time. After a fix, the next limit appears: `next` in the entry of `gpu` already names it.
 

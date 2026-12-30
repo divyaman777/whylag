@@ -19,7 +19,6 @@ The first version on npm. 1.0.3 was prepared, but never published. Most of this 
 ### Changed
 
 - **The GPU is tested where the game is slow.** The command waits up to 20 seconds for such a moment, and so does `testGpu( { wait: 20 } )`. Before, one answer could say "The GPU could not keep up" and "the GPU is fast enough". If no slow moment comes, `gpuTest.faster` is true, and the text has both times.
-- `npx whylag` and `npm install whylag` replace the long commands that fetched it from GitHub. Git is not needed any more.
 - With `--json`, every entry has `run`, the number of the recording.
 - `--help` lists `--browser-flag`.
 - `dist/whylag.js` names its version and its license in the first line.

@@ -22,7 +22,7 @@ An FPS counter tells you *that* a game is slow. This tells you *why*, so you fix
 **1. Check any game with one command.** It opens the game in a fresh window of your installed browser. Play until it closes.
 
 ```
-npx whylag https://example.com/game --skip 10 --seconds 30
+npx --allow-git=root github:divyaman777/whylag https://example.com/game --skip 10 --seconds 30
 ```
 
 | Option | What it does |
@@ -35,7 +35,7 @@ npx whylag https://example.com/game --skip 10 --seconds 30
 | `--browser-flag=--mute-audio` | A switch for the browser itself. Can be repeated |
 | `--json` | Prints all numbers, for scripts and AI coding tools. Also `timeline`: frames, longest frame and picture size of every second |
 
-It needs Node.js 22 or later.
+It needs Node.js 22 or later, and Git. npm 12 allows packages from GitHub only with `--allow-git=root`; older versions ignore it, some with a warning. The package will also be on npm.
 
 The answer names the cause and the functions that took the most time. If the game was slower for a while, it also names this stretch, for example `Slowest: second 7 to 10, 21 frames per second.` Seconds count from the opening of the page, or from the end of `--skip`. If a part of the recording is missing, it says why. If the graphics chip may be the limit, a test at the end finds out what keeps it busy. The picture looks wrong during this test, usually for some seconds.
 
@@ -44,9 +44,9 @@ That test needs a slow moment. If the game runs faster at the end than where it 
 **Did a change help?** Record the game before and after it, three times each, and compare:
 
 ```
-npx whylag localhost:5173 --runs 3 --json > before.json
-npx whylag localhost:5173 --runs 3 --json > after.json
-npx whylag compare before.json after.json
+npx --allow-git=root github:divyaman777/whylag localhost:5173 --runs 3 --json > before.json
+npx --allow-git=root github:divyaman777/whylag localhost:5173 --runs 3 --json > after.json
+npx --allow-git=root github:divyaman777/whylag compare before.json after.json
 ```
 
 This is the answer for a test page with a film over 24 blurred panels, before and after we hid the panels as the tool had recommended (laptop with an Intel chip, Chrome 159):
@@ -67,7 +67,7 @@ It says "better" or "worse" only if the ranges do not touch and there are enough
 **3. Build it into your game.**
 
 ```
-npm install whylag
+npm install --allow-git=root github:divyaman777/whylag
 ```
 
 ```js
@@ -89,7 +89,7 @@ console.log( await scope.testGpu() ); // what keeps the GPU busy
 
 `testGpu( { wait: 20 } )` waits up to 20 seconds until the game is as slow again as it was in the recording.
 
-Types for TypeScript are included.
+Types for TypeScript are included. With npm 12, also write `allow-git=root` into the file `.npmrc` of your project: `npm ci` needs it.
 
 ## What it can tell you
 

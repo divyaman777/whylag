@@ -176,16 +176,16 @@ const old = document.createElement( 'canvas' ).getContext( 'webgl' );
 
 if ( old !== null ) {
 
-	const third = diagnose(), clear = () => { old.clear( old.COLOR_BUFFER_BIT ); if ( drawing ) requestAnimationFrame( clear ); };
+	let clearing = true; // a switch of its own: the WebGL 2 loop may look at `drawing` late, if the computer stands still for a moment
+	const third = diagnose(), clear = () => { old.clear( old.COLOR_BUFFER_BIT ); if ( clearing ) requestAnimationFrame( clear ); };
 	drawing = false; // the WebGL 2 loop
 	await wait( 100 );
-	drawing = true;
 	requestAnimationFrame( clear );
 	third.reset();
 	await wait( 300 );
 	r = third.report();
 	check( 'WebGL 1: sees the drawing, and says that the GPU cannot be measured', r.drawnFrames > 0 && r.gpuMeasured === false, [ r.drawnFrames, r.gpuMeasured ] );
-	drawing = false;
+	clearing = false;
 	third.stop();
 
 }
